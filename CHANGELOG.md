@@ -3,6 +3,35 @@
 The plug-in version is `VERSION` in `AutoCrop.lrplugin/Info.lua` and is shown in the Lightroom
 Plug-in Manager. It is raised with every change.
 
+## 0.2.0.14
+
+- **Windows build (experimental, untested).** The release workflow now also builds
+  `autocrop.exe`, and the plug-in starts it with Windows quoting instead of refusing to run. It has
+  not been run on Windows yet; the README still lists macOS only until a tester confirms it.
+- README: new *Limits* section (frames without a border, half-frame, portrait frames in a
+  landscape strip, dark mounts, exposure extremes).
+
+## 0.2.0.13
+
+- **Doubtful crops are no longer applied.** A stress test on synthetic border variants showed that
+  crops with a confidence below 0.35 are mostly wrong (75 % bad between 0.2 and 0.35). They now
+  leave the photo as it was and are listed in the result dialog instead of being applied and
+  tagged. Crops from 0.35 to 0.5 are still applied and tagged *AutoCrop: check*. No change on
+  the 31 real test scans (their lowest confidence is 0.45).
+
+## 0.2.0.12
+
+- **Sprocket holes now place the frame.** On five scans the frame was cut or placed wrongly and
+  the photo was not tagged. The engine now finds the holes more reliably (holes that touch a dark
+  rim, which failed on one scan), lets them fix the frame across the strip, and finds the position
+  along the strip with the known frame length. A lone edge near the border can no longer become a
+  frame (this produced a 12 % wide sliver on one scan).
+- **Honest confidence.** A frame that the holes contradict is tagged *AutoCrop: check*; a frame
+  that is implausibly small gets no crop at all (the photo keeps what it had) and is listed.
+- **Previews are 2000 px instead of 1600 px.** The results depended on the preview size on some
+  scans; at 2000 px (an exact 2:1 reduction to the engine's working size) they are steady.
+- Developer: `scripts/regress.py` uses `samples/good/` and the fresh engine build.
+
 ## 0.2.0.11
 
 - CI: newer versions of the GitHub actions (the old ones ran on the deprecated Node 20), and

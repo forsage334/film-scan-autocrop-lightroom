@@ -608,6 +608,13 @@ fn pick(
                         r: *r,
                         b: *b,
                     };
+                    if !combo.complete() {
+                        // a side inferred from the aspect ratio must still fall inside the image
+                        let (il, it, ir, ib) = combo.extent(w, h, aspect);
+                        if il < -0.03 * w || ir > 1.03 * w || it < -0.03 * h || ib > 1.03 * h {
+                            continue;
+                        }
+                    }
                     if let Some(((ol, ot, or, ob), area)) = outer {
                         if !combo.valid(aspect) || (!allow_incomplete && !combo.complete()) {
                             continue;
@@ -933,26 +940,42 @@ fn detect_gray(g: &Gray, opts: &Options) -> Detection {
 
     let (mut xl, mut yt, mut xr, mut yb) = combo.extent(w, h, opts.aspect);
 
-    // Sprocket holes: 35 mm film has holes at a fixed pitch, which fixes the size of the
-    // frame and puts it halfway between the two rows of holes. Use that where the edges of
-    // the frame are missing or disagree with it.
+    // Sprocket holes: 35 mm film has two rows of holes at a fixed pitch. They fix the size of
+    // the frame and its place across the strip; along the strip the frame is searched for with
+    // the known length. This overrules edges that disagree with the holes.
     let mut strip_used = false;
     if opts.use_sprockets {
         let sf = straighten(g, angle.to_radians());
         if let Some(st) = find_strip(&sf) {
-            let steps = [
-                combo.l.map_or(0.0, |e| e.step),
-                combo.t.map_or(0.0, |e| e.step),
-                combo.r.map_or(0.0, |e| e.step),
-                combo.b.map_or(0.0, |e| e.step),
-            ];
-            let (e, changed) = refine_with_strip(&st, (xl, yt, xr, yb), found, steps, w, h);
-            (xl, yt, xr, yb) = e;
+            let placed = place_with_strip(&sf, &st, (xl, yt, xr, yb), found);
+            if std::env::var("AUTOCROP_DEBUG").is_ok() {
+                eprintln!(
+                    "strip vertical={} pitch={:.1} centre={:.1} frame before {:?} after {:?} along_found={} strength={:.2} agrees={}",
+                    st.vertical,
+                    st.pitch,
+                    st.centre,
+                    (xl, yt, xr, yb),
+                    placed.ext,
+                    placed.along_found,
+                    placed.along_strength,
+                    placed.agrees
+                );
+            }
+            (xl, yt, xr, yb) = placed.ext;
             strip_used = true;
-            if changed && conf < 0.55 {
-                conf = 0.55;
+            if !placed.agrees {
+                conf = match placed.along_found {
+                    2 => 0.6 + 0.4 * placed.along_strength,
+                    1 => 0.45,
+                    _ => 0.2,
+                };
             }
         }
+    }
+
+    // A frame far smaller than a 35 mm frame cannot be right: say so instead of cropping to it.
+    if (xr - xl) < 0.3 * w || (yb - yt) < 0.3 * h {
+        conf = 0.0;
     }
 
     let fw = ((xr - xl) * (1.0 + 2.0 * opts.margin)).max(4.0);
@@ -984,10 +1007,10 @@ fn detect_gray(g: &Gray, opts: &Options) -> Detection {
 // ---------------------------------------------------------------------------------------
 
 /// Proportions of a 35 mm still frame, in units of the sprocket-hole pitch (4.75 mm).
-/// Measured on real scans: the frame is 5.07 pitches across the strip and 7.55 along it;
-/// the centre of the film lies 2.89 pitches from the middle of a row of holes.
-const ACROSS: f32 = 5.07;
-const ALONG: f32 = 7.55;
+/// Measured on real scans: the frame is 5.12 pitches across the strip (+-0.04) and 7.6 along
+/// it; the centre of the film lies 2.89 pitches from the middle of a row of holes.
+const ACROSS: f32 = 5.12;
+const ALONG: f32 = 7.6;
 const RAIL_TO_CENTRE: f32 = 2.89;
 
 struct Strip {
@@ -1054,10 +1077,14 @@ fn components(mask: &[bool], w: usize, h: usize) -> Vec<(usize, usize, usize, us
 fn hole_blobs(s: &Gray) -> Vec<Blob> {
     let big = s.w.max(s.h) as f32;
     let mut out = Vec::new();
-    for pol in 0..2u8 {
+    for pol in 0..3u8 {
         let mask: Vec<bool> =
             s.d.iter()
-                .map(|&v| if pol == 0 { v <= 0.05 } else { v >= 0.82 })
+                .map(|&v| match pol {
+                    0 => v <= 0.02,
+                    1 => v <= 0.05,
+                    _ => v >= 0.82,
+                })
                 .collect();
         for (x0, y0, x1, y1, area) in components(&mask, s.w, s.h) {
             let (bw, bh) = ((x1 - x0) as f32, (y1 - y0) as f32);
@@ -1087,7 +1114,7 @@ fn find_strip(s: &Gray) -> Option<Strip> {
     // (holes, vertical, across position, pitch)
     let mut best: Option<(usize, bool, Vec<f32>, f32)> = None;
     for vertical in [true, false] {
-        for pol in 0..2u8 {
+        for pol in 0..3u8 {
             let mut v: Vec<(f32, f32, f32, f32)> = blobs
                 .iter()
                 .filter(|b| b.pol == pol)
@@ -1170,87 +1197,161 @@ fn find_strip(s: &Gray) -> Option<Strip> {
     })
 }
 
-/// Corrects missing or implausible sides of the frame (l, t, r, b) with what the holes
-/// say. Edges that agree with the holes are kept as they are (they are more exact).
-fn refine_with_strip(
-    st: &Strip,
+/// A frame placed with the help of the sprocket holes.
+struct Placed {
+    /// Frame (l, t, r, b) in the straightened image.
     ext: (f32, f32, f32, f32),
-    found: [bool; 4],
-    steps: [f32; 4],
-    w: f32,
-    h: f32,
-) -> ((f32, f32, f32, f32), bool) {
+    /// How many of the two edges along the strip were really seen (0, 1 or 2).
+    along_found: u8,
+    /// Clarity of the weaker of those edges (0..1).
+    along_strength: f32,
+    /// The frame found without the holes agrees with the one the holes give.
+    agrees: bool,
+}
+
+/// Position of the frame along the strip: the pair of edges one frame length apart that
+/// looks most like a frame edge on both ends, or a single clear edge with the other end
+/// at that distance. Returns (low, high, edges seen, clarity).
+fn along_search(
+    s: &Gray,
+    st: &Strip,
+    a_lo: f32,
+    a_hi: f32,
+    own: (Option<f32>, Option<f32>),
+) -> Option<(f32, f32, u8, f32)> {
+    let (w, h) = (s.w as f32, s.h as f32);
+    let dim = if st.vertical { h } else { w };
+    let len = ALONG * st.pitch;
+    let rect = if st.vertical {
+        (a_lo, 0.0, a_hi, h)
+    } else {
+        (0.0, a_lo, w, a_hi)
+    };
+    let c = candidates(s, Some(rect));
+    let peaks = if st.vertical { &c.rows } else { &c.cols };
+    let lows: Vec<Side> = peaks.iter().map(as_low).collect();
+    let highs: Vec<Side> = peaks.iter().map(as_high).collect();
+    let inside = |lo: f32, hi: f32| lo >= -0.03 * dim && hi <= 1.03 * dim;
+    // an edge that the frame search found by itself counts for more
+    let bonus = |pos: f32, o: Option<f32>| match o {
+        Some(v) if (pos - v).abs() <= 0.1 * st.pitch => 1.5,
+        _ => 0.0,
+    };
+    let side_q =
+        |x: &Side| (x.step / 0.04).min(1.0) - 6.0 * x.mad - if x.clear_edge() { 0.0 } else { 1.0 };
+
+    let mut best: Option<(f32, f32, f32, u8, f32)> = None; // quality, low, high, edges, clarity
+    let mut offer = |q: f32, lo: f32, hi: f32, n: u8, clarity: f32| {
+        if best.is_none_or(|b| q > b.0) {
+            best = Some((q, lo, hi, n, clarity));
+        }
+    };
+    for lo in &lows {
+        for hi in &highs {
+            let d = hi.pos - lo.pos;
+            if (d - len).abs() > 0.05 * len || !inside(lo.pos, hi.pos) {
+                continue;
+            }
+            // both ends must be real edges, not texture inside the picture
+            if !(lo.strong_enough() && lo.clear_edge() && hi.strong_enough() && hi.clear_edge()) {
+                continue;
+            }
+            let mut q = side_q(lo) + side_q(hi) - 8.0 * (d - len).abs() / len
+                + bonus(lo.pos, own.0)
+                + bonus(hi.pos, own.1);
+            if lo.sign != hi.sign {
+                q -= 2.0;
+            }
+            q -= 4.0 * (lo.tone - hi.tone).abs();
+            offer(q, lo.pos, hi.pos, 2, (lo.step.min(hi.step) / 0.04).min(1.0));
+        }
+    }
+    for lo in lows.iter().filter(|x| x.strong_enough() && x.clear_edge()) {
+        if inside(lo.pos, lo.pos + len) {
+            offer(
+                side_q(lo) - 1.5 + bonus(lo.pos, own.0),
+                lo.pos,
+                lo.pos + len,
+                1,
+                (lo.step / 0.04).min(1.0),
+            );
+        }
+    }
+    for hi in highs.iter().filter(|x| x.strong_enough() && x.clear_edge()) {
+        if inside(hi.pos - len, hi.pos) {
+            offer(
+                side_q(hi) - 1.5 + bonus(hi.pos, own.1),
+                hi.pos - len,
+                hi.pos,
+                1,
+                (hi.step / 0.04).min(1.0),
+            );
+        }
+    }
+    best.map(|b| (b.1, b.2, b.3, b.4))
+}
+
+/// Places the frame (l, t, r, b) using the holes: across the strip the holes fix it (edges
+/// the engine found there are kept when they agree, as they are more exact), along the strip
+/// it is searched for with the known frame length.
+fn place_with_strip(s: &Gray, st: &Strip, ext: (f32, f32, f32, f32), found: [bool; 4]) -> Placed {
     let (l, t, r, b) = ext;
     let p = st.pitch;
-    // Across the strip: sides (l, r) when the rows of holes are vertical, else (t, b).
-    let (a_lo, a_hi, a_found_lo, a_found_hi, al_lo, al_hi, al_found_lo, al_found_hi, al_steps) =
-        if st.vertical {
-            (
-                l,
-                r,
-                found[0],
-                found[2],
-                t,
-                b,
-                found[1],
-                found[3],
-                (steps[1], steps[3]),
-            )
-        } else {
-            (
-                t,
-                b,
-                found[1],
-                found[3],
-                l,
-                r,
-                found[0],
-                found[2],
-                (steps[0], steps[2]),
-            )
-        };
-    let (a_dim, al_dim) = if st.vertical { (w, h) } else { (h, w) };
-
+    let (a_lo, a_hi, f_lo, f_hi) = if st.vertical {
+        (l, r, found[0], found[2])
+    } else {
+        (t, b, found[1], found[3])
+    };
     let exp_lo = st.centre - ACROSS * p / 2.0;
     let exp_hi = st.centre + ACROSS * p / 2.0;
-    let tol = 0.25 * p;
-    let lo_ok = a_found_lo && (a_lo - exp_lo).abs() <= tol;
-    let hi_ok = a_found_hi && (a_hi - exp_hi).abs() <= tol;
-    let (n_lo, n_hi) = match (lo_ok, hi_ok) {
-        (true, true) => (a_lo, a_hi),
-        (true, false) => (a_lo, a_lo + ACROSS * p),
-        (false, true) => (a_hi - ACROSS * p, a_hi),
-        (false, false) => (exp_lo, exp_hi),
-    };
-    let mut changed = !(lo_ok && hi_ok);
+    let tol = 0.12 * p;
+    let lo_ok = f_lo && (a_lo - exp_lo).abs() <= tol;
+    let hi_ok = f_hi && (a_hi - exp_hi).abs() <= tol;
+    let n_lo = if lo_ok { a_lo } else { exp_lo };
+    let n_hi = if hi_ok { a_hi } else { exp_hi };
 
-    // Along the strip: the frame is 7.55 pitches long.
+    let dim = if st.vertical { s.h as f32 } else { s.w as f32 };
     let len = ALONG * p;
-    let (mut m_lo, mut m_hi) = (al_lo, al_hi);
-    let both = al_found_lo && al_found_hi;
-    if both && ((al_hi - al_lo) - len).abs() <= 0.06 * len {
-        // fine as it is
-    } else if al_found_lo || al_found_hi {
-        let use_lo = if al_found_lo && al_found_hi {
-            al_steps.0 >= al_steps.1
-        } else {
-            al_found_lo
-        };
-        if use_lo {
-            m_hi = al_lo + len;
-        } else {
-            m_lo = al_hi - len;
-        }
-        changed = true;
-    }
-    m_lo = m_lo.clamp(-0.05 * al_dim, al_dim);
-    m_hi = m_hi.clamp(0.0, al_dim * 1.05);
-    let _ = a_dim;
-
-    if st.vertical {
-        ((n_lo, m_lo, n_hi, m_hi), changed)
+    let own = if st.vertical {
+        (found[1].then_some(t), found[3].then_some(b))
     } else {
-        ((m_lo, n_lo, m_hi, n_hi), changed)
+        (found[0].then_some(l), found[2].then_some(r))
+    };
+    let (m_lo, m_hi, along_found, along_strength) = match along_search(s, st, n_lo, n_hi, own) {
+        Some((lo, hi, n, clarity)) => (lo, hi, n, clarity),
+        None => ((dim - len) / 2.0, (dim + len) / 2.0, 0, 0.0),
+    };
+
+    let placed = if st.vertical {
+        (n_lo, m_lo, n_hi, m_hi)
+    } else {
+        (m_lo, n_lo, m_hi, n_hi)
+    };
+    let close = |x: f32, y: f32| (x - y).abs() <= 0.1 * p;
+    let agrees = found.iter().all(|f| *f)
+        && close(l, placed.0)
+        && close(t, placed.1)
+        && close(r, placed.2)
+        && close(b, placed.3);
+
+    // All four edges were really seen, across matches the holes and the length along the strip
+    // is that of a frame: the engine's own edges are more exact than the holes, keep them.
+    let (e_lo, e_hi) = if st.vertical { (t, b) } else { (l, r) };
+    let own_len_ok = ((e_hi - e_lo) - len).abs() <= 0.06 * len;
+    let own_inside = e_lo >= -0.03 * dim && e_hi <= 1.03 * dim;
+    if found.iter().all(|f| *f) && lo_ok && hi_ok && own_len_ok && own_inside {
+        return Placed {
+            ext,
+            along_found: 2,
+            along_strength: 1.0,
+            agrees: true,
+        };
+    }
+    Placed {
+        ext: placed,
+        along_found,
+        along_strength,
+        agrees,
     }
 }
 

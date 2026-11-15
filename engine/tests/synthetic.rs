@@ -149,7 +149,7 @@ fn margin_expands_and_trims() {
 
 /// A 35 mm strip: rim, two rows of dark holes (pitch 60 px) and a picture whose left edge
 /// is invisible because it has the tone of the rim. The holes must place the frame.
-fn strip_scene() -> DynamicImage {
+fn strip_scene(rim: f32) -> DynamicImage {
     let (w, h) = (800u32, 800u32);
     let mut img = GrayImage::new(w, h);
     for y in 0..h {
@@ -157,8 +157,8 @@ fn strip_scene() -> DynamicImage {
             let (xf, yf) = (x as f32, y as f32);
             let mut v = 0.93; // scanner background
             if (190.0..610.0).contains(&xf) {
-                v = 0.12; // film rim
-                          // holes
+                v = rim; // film rim
+                         // holes
                 for cx in [227.0f32, 574.0] {
                     let k = ((yf - 60.0) / 60.0).round();
                     if (0.0..=11.0).contains(&k) {
@@ -183,7 +183,7 @@ fn strip_scene() -> DynamicImage {
 
 #[test]
 fn sprocket_holes_place_a_frame_with_an_invisible_edge() {
-    let d = detect(&strip_scene(), &Options::default());
+    let d = detect(&strip_scene(0.12), &Options::default());
     assert!(d.sprockets, "holes not found");
     let (l, r) = ((d.cx - d.w / 2.0) * 800.0, (d.cx + d.w / 2.0) * 800.0);
     close(l, 248.0, 12.0, "left from the holes");
@@ -195,11 +195,32 @@ fn sprocket_holes_place_a_frame_with_an_invisible_edge() {
 #[test]
 fn sprockets_can_be_switched_off() {
     let d = detect(
-        &strip_scene(),
+        &strip_scene(0.12),
         &Options {
             use_sprockets: false,
             ..Options::default()
         },
     );
     assert!(!d.sprockets);
+}
+
+#[test]
+fn sprocket_holes_are_found_inside_a_very_dark_rim() {
+    // The rim is almost as dark as the holes, so the holes touch it at a loose threshold.
+    let d = detect(&strip_scene(0.03), &Options::default());
+    assert!(d.sprockets, "holes not found in a dark rim");
+}
+
+#[test]
+fn a_frame_is_never_a_sliver() {
+    // Whatever is found, the frame of a 3:2 scan has a plausible size.
+    for rim in [0.03, 0.12, 0.4] {
+        let d = detect(&strip_scene(rim), &Options::default());
+        assert!(
+            d.w > 0.3 && d.h > 0.3,
+            "implausibly small frame {} x {}",
+            d.w,
+            d.h
+        );
+    }
 }

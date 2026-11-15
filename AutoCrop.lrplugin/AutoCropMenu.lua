@@ -13,7 +13,11 @@ local CropMath = require "CropMath"
 local Engine = require "Engine"
 local Settings = require "Settings"
 
-local PREVIEW_SIZE = 1600
+-- The engine analyses at 1000 px; previews at exactly twice that scale down cleanly, which
+-- keeps the results steady (other sizes changed the outcome on some scans).
+local PREVIEW_SIZE = 2000
+-- Below this confidence there is no usable frame: the photo keeps its previous crop.
+local MIN_CONFIDENCE = 0.35
 local FLAG_KEYWORD = "AutoCrop: check"
 local logger = LrLogger("AutoCrop")
 logger:enable("logfile")
@@ -201,7 +205,7 @@ local function run(context)
     end
     for id, photo in pairs(photoById) do
       local r = results[id]
-      if r and r.ok then
+      if r and r.ok and r.confidence >= MIN_CONFIDENCE then
         local orientation, orientationInfo = Orientation.resolve(photo)
         if orientation == "unsupported" then
           logger:info(photo:getFormattedMetadata("fileName") .. " is mirrored: skipped [" .. orientationInfo .. "]")
@@ -274,7 +278,7 @@ local function run(context)
       for _, m in ipairs(mirrored) do if m == p then isMirrored = true end end
       if not isMirrored then list[#list + 1] = p end
     end
-    info = info .. string.format("Could not process %d photo(s); they kept their previous crop:\n%s", other, names(list))
+    info = info .. string.format("Found no usable frame in %d photo(s); they kept their previous crop:\n%s", other, names(list))
   end
 
   if #flagged > 0 then

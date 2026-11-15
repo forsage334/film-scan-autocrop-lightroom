@@ -5,6 +5,8 @@
                                   samples/expected.json and report differences (exit 1 if any)
     scripts/regress.py --update   accept the current results as the new expected values
 
+The scans live in samples/good (known to be cropped correctly); scans with problems go in other
+folders (samples/cropissues, ...) and move to samples/good once they crop correctly.
 Only use --update after looking at the overlays (scripts/regress.py --overlays DIR) and
 confirming that the results are right. samples/ is private and not committed.
 """
@@ -20,16 +22,21 @@ TOL_POS, TOL_ANGLE = 0.012, 0.35   # normalised centre/size, degrees
 
 
 def engine():
-    for p in (os.path.join(ROOT, "AutoCrop.lrplugin/bin/mac/autocrop"),
-              os.path.join(ROOT, "engine/target/release/autocrop")):
+    # the fresh `cargo build --release` first, then the one packed into the plug-in
+    for p in (os.path.join(ROOT, "engine/target/release/autocrop"),
+              os.path.join(ROOT, "AutoCrop.lrplugin/bin/mac/autocrop")):
         if os.path.exists(p):
             return p
     sys.exit("engine binary not found: run scripts/build.sh")
 
 
 def scans():
+    """The accepted scans: samples/good if it exists, otherwise the scans directly in samples/."""
+    base = os.path.join(SAMPLES, "good")
+    if not os.path.isdir(base):
+        base = SAMPLES
     out = []
-    for dirpath, dirnames, files in os.walk(SAMPLES):
+    for dirpath, dirnames, files in os.walk(base):
         dirnames[:] = [d for d in dirnames if not d.lower().startswith(SKIP_DIRS)]
         for f in files:
             if f.lower().endswith(EXTS):

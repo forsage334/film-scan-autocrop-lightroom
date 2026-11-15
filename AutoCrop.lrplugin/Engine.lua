@@ -6,15 +6,28 @@ local json = require "json"
 
 local M = {}
 
+-- macOS: single quotes for the shell. Windows: double quotes for cmd.exe (a path cannot
+-- contain a double quote there).
 local function quote(p)
+  if WIN_ENV then
+    return '"' .. p .. '"'
+  end
   return "'" .. p:gsub("'", "'\\''") .. "'"
 end
 
 local function binaryPath()
+  if WIN_ENV then
+    return LrPathUtils.child(LrPathUtils.child(_PLUGIN.path, "bin/win"), "autocrop.exe")
+  end
   return LrPathUtils.child(LrPathUtils.child(_PLUGIN.path, "bin/mac"), "autocrop")
 end
 
 local function run(cmd)
+  if WIN_ENV then
+    -- LrTasks.execute runs `cmd /c <command>`; cmd strips the first and last quote of a
+    -- command that starts with a quote, so wrap the whole command once more.
+    cmd = '"' .. cmd .. '"'
+  end
   return LrTasks.execute(cmd)
 end
 
@@ -22,12 +35,9 @@ end
 -- Returns a table keyed by id, or nil, errorMessage.
 function M.detect(images, options, workDir, tag)
   tag = tag or "1"
-  if WIN_ENV then
-    return nil, "AutoCrop supports macOS only at the moment. A Windows version has not been built yet."
-  end
   local exe = binaryPath()
   if not LrFileUtils.exists(exe) then
-    return nil, "Detection engine not found at " .. exe .. ". Run scripts/build.sh first."
+    return nil, "Detection engine not found at " .. exe .. ". Run scripts/build.sh first (macOS) or reinstall the plug-in."
   end
   if MAC_ENV then
     -- best effort: downloaded plugins are quarantined and may lose the exec bit

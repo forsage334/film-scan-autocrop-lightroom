@@ -14,7 +14,7 @@ tilt per photo (everything stays editable in the Crop tool), and runs fully offl
 It works well on my own scans, but they all come from one camera and holder, so I need people
 with **different setups, film stocks and holders** to try it on a roll and tell me where it fails.
 
-- Mac + Lightroom Classic only for now (no Windows yet)
+- Mac + Lightroom Classic only for now (an experimental Windows build exists but is untested; Windows testers welcome)
 - Non-destructive, with a "restore crops from before the last run" command
 - Photos it is unsure about get a keyword so you can check them first
 

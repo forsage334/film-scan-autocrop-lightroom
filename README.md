@@ -71,6 +71,15 @@ Running it again on photos that already have a crop starts from scratch with the
 photos** removes the crop of the selected photos (it asks first). All commands are also in
 *File ▸ Plug-in Extras*, so they work from the Develop module as well.
 
+<img src="docs/images/menu.png" alt="AutoCrop commands in the File menu under Plug-in Extras" width="420">
+
+*In **File ▸ Plug-in Extras** the commands carry the prefix "AutoCrop:".*
+
+<img src="docs/images/result-dialog.png" alt="Result dialog: Cropped 38 of 38 photos, not sure about 5, with a button to select them" width="300">
+
+*The result dialog lists the photos the plug-in was unsure about; **Select uncertain photos**
+selects them so you can check them first.*
+
 ### Settings
 
 **Library ▸ Plug-in Extras ▸ Auto-crop settings…** (also available from the Plug-in Manager).
@@ -80,6 +89,8 @@ photos** removes the crop of the selected photos (it asks first). All commands a
 | **Aspect ratio** | *Automatic (35 mm film)* is the default: where the sprocket holes are visible they give the size and place of the frame, otherwise 3:2 is assumed. Choose a fixed ratio for other formats, or *No aspect lock* if your frames vary. |
 | **Trim inward** | Cuts a little into the picture on every side so no thin line of film rim stays visible. Default 0.6 %. Raise it if you still see a sliver; a negative value keeps some of the rim. |
 | **Tag uncertain crops** | Adds the keyword *AutoCrop: check* to photos the detection was unsure about. |
+
+<img src="docs/images/settings.png" alt="AutoCrop settings dialog" width="600">
 
 ### Keyboard shortcut (macOS)
 
@@ -121,8 +132,10 @@ have *Automatically write changes into XMP* switched on, in the usual sidecar fi
 the film rim or holder is visible around the frame. Scans that are already cropped to the
 picture have nothing to detect.
 
-**Does it work with slides, 120 film or half-frame?** Not tested. Choose the right aspect ratio in
-the settings; the sprocket-hole help is for 35 mm film only.
+**Does it work with slides, 120 film or half-frame?** 120 film (6x6, 6x9, 6x4.5 landscape) and
+slides in light mounts worked in synthetic tests when the right aspect ratio is chosen in the
+settings; the sprocket-hole help is for 35 mm film only. Half-frame, portrait frames lying in a
+landscape strip and slides in dark mounts are **not supported** (see Limits).
 
 **Why is a photo tagged "AutoCrop: check"?** The frame was hard to see (dark picture edge against
 the film rim) or one side had to be worked out from the others. The crop is usually still close.
@@ -155,10 +168,22 @@ which crop was applied. It contains file names and numbers, no image data.
 
 ## Limits
 
-- Developed and tested with camera scans of 35 mm film on macOS. Other formats and holders may
-  need more work.
-- Detection needs some edge of the frame to be visible. If a whole frame blends into the rim, the
-  crop is filled in from the aspect ratio and the photo is tagged for review.
+Be aware of these before you run it on a big batch:
+
+- Developed and tested with camera scans of 35 mm film on macOS, from one camera and one film
+  holder. Other setups may need more work; please report them.
+- **The frame needs a visible border.** If the picture fills the whole image or reaches past its
+  edge (no rim or holder on some sides), the crop is unreliable. Crops the plug-in is very unsure
+  about (confidence below about 35 %) are **not applied**: the photo keeps its crop and is listed
+  in the result dialog.
+- **Not supported:** half-frame film, frames that are portrait while the strip lies landscape
+  (for example 6x4.5 as the film lies), and slides in dark plastic mounts.
+- **Weak spots:** very dark or very bright exposures, strongly lifted blacks, tilt of more than
+  5 degrees, and scans where a thin film rim is visible inside a black mask. These are usually
+  tagged, but not always, so look through the result.
+- A few wrong crops are not tagged (a small share in tests). Skim the batch after a run.
+- If a whole frame blends into the rim, the crop is filled in from the aspect ratio and the photo
+  is tagged for review.
 - Lightroom crops are a single rotated rectangle: no perspective correction.
 - Photos that are *mirrored* (flipped) in Lightroom are skipped and listed in the result dialog.
 - Cropping uses all processor cores; a roll of 36 takes well under a minute. The run can be

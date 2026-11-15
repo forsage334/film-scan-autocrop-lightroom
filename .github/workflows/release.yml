@@ -56,8 +56,22 @@ jobs:
           name: engine-mac
           path: autocrop-mac
 
+  engine-win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --release
+        working-directory: engine
+      - run: cargo build --release
+        working-directory: engine
+      - uses: actions/upload-artifact@v7
+        with:
+          name: engine-win
+          path: engine/target/release/autocrop.exe
+
   package:
-    needs: [test, lua, engine-mac]
+    needs: [test, lua, engine-mac, engine-win]
     runs-on: ubuntu-latest
     permissions:
       contents: write   # needed to create the GitHub release on a version tag
@@ -67,8 +81,13 @@ jobs:
         with:
           name: engine-mac
           path: mac
+      - uses: actions/download-artifact@v8
+        with:
+          name: engine-win
+          path: win
       - run: |
-          mkdir -p AutoCrop.lrplugin/bin/mac
+          mkdir -p AutoCrop.lrplugin/bin/mac AutoCrop.lrplugin/bin/win
+          cp win/autocrop.exe AutoCrop.lrplugin/bin/win/autocrop.exe
           cp mac/autocrop-mac AutoCrop.lrplugin/bin/mac/autocrop
           chmod +x AutoCrop.lrplugin/bin/mac/autocrop
           zip -qr AutoCrop.lrplugin.zip AutoCrop.lrplugin -x '*.DS_Store'

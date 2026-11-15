@@ -9,7 +9,8 @@ missing**, and that is what a beta tester can give.
 - You digitise film with a **digital camera** (film holder, light table, copy stand), and
 - you use **Lightroom Classic on a Mac** (Apple silicon or Intel).
 
-Windows is not supported yet. Flatbed or film-scanner files that are already cropped have nothing
+Windows is not officially supported yet (an experimental, untested build exists; if you are on
+Windows and want to try it, say so in your report). Flatbed or film-scanner files that are already cropped have nothing
 to detect and are not useful here.
 
 ## What to do (about 20 minutes)
