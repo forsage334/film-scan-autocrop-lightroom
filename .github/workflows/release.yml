@@ -59,6 +59,8 @@ jobs:
   package:
     needs: [test, lua, engine-mac]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # needed to create the GitHub release on a version tag
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8

@@ -17,6 +17,8 @@ AutoCrop.lrplugin/     the plug-in (what users install)
 engine/                Rust crate: detection library + command line
 scripts/build.sh       builds the engine, fills bin/, zips the plug-in
 scripts/install-shortcut.sh   macOS helper to bind a key to the menu command
+Makefile               shortcuts: make test | build | regress | version | release
+scripts/version.py, release_check.py   version from Info.lua; pre-release checks
 scripts/regress.py     regression check of the engine on the local scans in samples/
 .github/workflows/     CI: tests and release packaging
 docs/images/           images for the README
@@ -150,9 +152,12 @@ Before a public release (beta or 1.0):
 ## Release
 
 1. Bump `VERSION` in `Info.lua`, update `CHANGELOG.md`, run `cargo test --release`.
-2. Tag `vX.Y.Z` and push; `.github/workflows/release.yml` builds the macOS universal
-   engine and attaches `AutoCrop.lrplugin.zip` to the GitHub release. (The workflow has not been
-   run yet; check the first run.)
+2. Commit and push to `main`, then run `make release`. It checks that the tree is clean and pushed,
+   that `CHANGELOG.md` has the version and that the tag is new, then creates and pushes the tag
+   `v<VERSION>` (the version is read from `Info.lua`, so tag and plug-in always agree; `make
+   check-release` only checks). Pushing the tag is what starts the release build: `.github/workflows/release.yml` builds the macOS universal engine and
+   attaches `AutoCrop.lrplugin.zip` and `SHA256SUMS.txt` to the GitHub release. (The release step
+   itself has not run yet; check the first tagged run.)
 3. The macOS binary is ad-hoc signed only. Without an Apple Developer ID and notarisation, users
    who download the zip may hit Gatekeeper; the plug-in tries to remove the quarantine flag on
    first run and the README documents the manual command.
