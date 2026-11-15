@@ -3,6 +3,11 @@
 The plug-in version is `VERSION` in `AutoCrop.lrplugin/Info.lua` and is shown in the Lightroom
 Plug-in Manager. It is raised with every change.
 
+## 0.2.0.11
+
+- CI: newer versions of the GitHub actions (the old ones ran on the deprecated Node 20), and
+  luacheck is blocking again after removing an unused variable. No change in behaviour.
+
 ## 0.2.0.10
 
 - README: note that the project was developed together with an AI assistant.

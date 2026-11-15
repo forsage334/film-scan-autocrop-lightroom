@@ -158,7 +158,6 @@ local function run(context)
   end
   -- Detect in small batches so that progress shows and the run can be cancelled.
   local results, engineError = {}, nil
-  local chunkFailed = {}
   local detected = 0
   for first = 1, #images, CHUNK do
     if progress:isCanceled() then break end
@@ -169,7 +168,6 @@ local function run(context)
       for id, v in pairs(r) do results[id] = v end
     else
       engineError = err
-      for _, item in ipairs(chunk) do chunkFailed[item.id] = true end
     end
     detected = detected + #chunk
     progress:setPortionComplete(total + detected, total * 2)
