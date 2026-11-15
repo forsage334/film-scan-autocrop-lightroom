@@ -1,0 +1,28 @@
+[package]
+name = "autocrop"
+version = "0.2.0"
+license = "MIT"
+authors = ["Alexander Giagoulas"]
+repository = "https://github.com/agiagoulas/film-scan-autocrop-lightroom"
+edition = "2021"
+description = "Local, deterministic film-frame detector used by the AutoCrop Lightroom Classic plugin"
+
+[lib]
+name = "autocrop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "autocrop"
+path = "src/main.rs"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1

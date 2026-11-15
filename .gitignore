@@ -1,0 +1,8 @@
+engine/target/
+dist/
+samples/*
+!samples/.gitkeep
+AutoCrop.lrplugin/bin/
+.DS_Store
+overlays/
+.claude/

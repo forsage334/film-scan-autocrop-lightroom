@@ -1,0 +1,176 @@
+# Developer documentation
+
+AutoCrop is a Lightroom Classic plug-in (Lua) plus a small detection engine (Rust) that the
+plug-in runs as a separate program. User documentation is in [README.md](README.md).
+
+```
+AutoCrop.lrplugin/     the plug-in (what users install)
+  Info.lua             manifest, VERSION, menu items
+  AutoCropMenu.lua     main command: previews -> engine -> crop settings
+  CropMath.lua         engine result -> Lightroom crop settings (see below)
+  Orientation.lua      reads the photo's rotation from Lightroom
+  Engine.lua           runs bin/<os>/autocrop, reads its JSON
+  Settings*.lua        preferences and the settings dialog
+  PluginInfoProvider.lua  Plug-in Manager panel
+  ResetCropMenu.lua, SettingsMenu.lua, Version.lua, json.lua
+  bin/mac, bin/win     the engine binaries (built, not committed)
+engine/                Rust crate: detection library + command line
+scripts/build.sh       builds the engine, fills bin/, zips the plug-in
+scripts/install-shortcut.sh   macOS helper to bind a key to the menu command
+scripts/regress.py     regression check of the engine on the local scans in samples/
+.github/workflows/     CI: tests and release packaging
+docs/images/           images for the README
+samples/               local test scans (git-ignored, private)
+```
+
+## Build and test
+
+Requires Rust (stable) and, for the Lua checks, any Lua 5.1 interpreter (`luajit -bl file.lua`
+is a quick syntax check; Lightroom embeds Lua 5.1).
+
+```bash
+cd engine && cargo test --release        # synthetic tests
+./scripts/build.sh                       # universal macOS binary + dist/AutoCrop.lrplugin.zip
+```
+
+Try the engine on real scans and write overlays showing what it found (green = confident,
+orange = uncertain):
+
+```bash
+cat > /tmp/m.json <<'JSON'
+{"options": {"aspect": 1.5, "margin": -0.006},
+ "images": [{"id": "a", "path": "/absolute/path/scan.jpg"}]}
+JSON
+AutoCrop.lrplugin/bin/mac/autocrop detect --manifest /tmp/m.json --out /tmp/out.json --debug-dir /tmp/overlays
+AUTOCROP_DEBUG=1 ...    # also prints the edge candidates of every search step
+```
+
+**Bump the version with every change.** `VERSION` in `AutoCrop.lrplugin/Info.lua` (the `build`
+number for ordinary changes) and a line in `CHANGELOG.md`. The number shows in the Plug-in
+Manager, the settings dialog and the log, which is how you can tell which build Lightroom runs.
+After rebuilding use *Reload Plug-in* in the Plug-in Manager, or restart Lightroom when files were
+added or removed (reload does not notice new files).
+
+## How a run works
+
+1. Photos with an existing crop are reset to full frame (so previews show everything).
+2. `LrExportSession` renders 1600 px JPEG previews into a temp folder.
+3. The engine analyses each preview on its own and returns the frame as a rotated rectangle
+   (centre, size, tilt, confidence) in normalised coordinates of the preview.
+4. `CropMath` converts that to Lightroom's crop settings; one `withWriteAccessDo` applies all.
+5. Low-confidence photos get the keyword `AutoCrop: check`; the dialog lists them.
+
+## Detection engine (engine/src/lib.rs)
+
+Classic image processing, deterministic, no machine learning. Per image:
+
+1. Grayscale, downsample to about 1000 px.
+2. **Tilt**: search ±5° for the angle at which straight edges are sharpest, later refined on the
+   frame's own edges.
+3. **Edge candidates** along each axis: robust steps (the median of the step across most of the
+   line, so picture content does not count) and texture edges (smooth film base next to textured
+   picture). Each candidate records tone and smoothness of the band outside it.
+4. **Frame choice**: the best combination of left/top/right/bottom candidates, scored by edge
+   strength, smooth outside bands of matching tone and the aspect ratio. The film strip's outer
+   edge is found first, then the search descends to the picture frame inside it. A side that is
+   truly invisible is inferred from the aspect ratio.
+5. **Sprocket holes** (`find_strip`, `refine_with_strip`): dark or bright rounded rectangles of
+   hole size are found as connected regions; at least four, equally spaced, in a line make a row.
+   The pitch (4.75 mm) is the ruler: on the test scans the frame is 5.07 pitches across the strip
+   and 7.55 along it, and the centre of the film is 2.89 pitches from the middle of a row of
+   holes. Across the strip, an edge more than a quarter pitch away from where the holes say it
+   should be is replaced; along the strip, a frame length that is off by more than 6 % is
+   corrected from the more reliable edge. Edges that agree are kept (they are more exact).
+   `Options.use_sprockets` switches this off.
+6. Output: rectangle, tilt, confidence (0..1). Below 0.5 the plug-in tags the photo.
+
+Everything is per image; nothing is shared between photos of a roll.
+
+Tuning notes: the thresholds (step size, tone spread, 0.45 minimum span, descent rules) were set
+on about twenty-six real 35 mm camera scans plus synthetic frames. When a scan fails, run it with
+`AUTOCROP_DEBUG=1` and look at the candidate list before changing anything, then re-run *all*
+samples to check for regressions (a change that fixes one scan has broken others before).
+
+## What Lightroom does with crops (found by experiment)
+
+- `CropLeft/Top` and `CropRight/Bottom` are **two opposite corners of the tilted crop
+  rectangle**, not the bounds of an axis-aligned rectangle. With `CropAngle` ≠ 0 the crop
+  rectangle is rotated about its centre; those two corners are where its top-left and
+  bottom-right corners end up. (`CropMath.toDevelopSettings`)
+- Values are in the photo's **unrotated sensor frame**. Photos rotated in Lightroom report
+  `getRawMetadata("orientation")` as `BC` (90° clockwise), `DA` (90° counter-clockwise) or `CD`
+  (180°); the crop is mapped accordingly. Landscape photos are `AB`.
+- `CropAngle` > 0 tilts the crop clockwise.
+- Lightroom's `croppedDimensions` (full-resolution pixels) is a good check: the plug-in's math
+  reproduces it to within 0.2 %.
+
+## Regression check
+
+`scripts/regress.py` runs the engine on every scan under `samples/` (not on `error_output*`,
+`test`, `external`) and compares with `samples/expected.json`: it reports scans whose frame moved
+by more than 1.2 % of the image or 0.35°, new and missing scans. Run it after every change to
+the engine. Accept new results with `scripts/regress.py --update` only after looking at the
+overlays (`--overlays DIR`). A change that improves one scan has broken another before.
+
+## Lightroom SDK pitfalls hit so far
+
+- Lightroom embeds **Lua 5.1**. Do not use `goto`, `table.unpack`, `//`, bit operators or
+  integer division; `luajit -bl` accepts some of these, Lightroom does not.
+
+- Catalog calls such as `getRawMetadata` **yield**. Inside a plain `pcall` they fail silently
+  (returning nil); use `LrTasks.pcall`. This once made rotated photos look unrotated.
+- Every `applyDevelopSettings` makes Lightroom write the photo's metadata (XMP) again. Keep writes
+  to a minimum: skip photos that need no change, one write block for all photos.
+- *Reload Plug-in* does not notice newly added Lua files; restart Lightroom.
+- `LrTasks.execute` runs the engine through a shell: paths are single-quoted (see `Engine.lua`).
+  The plug-in is macOS-only; on Windows it reports that and does nothing.
+- Lightroom has no API for shortcuts or context-menu entries. The macOS shortcut script uses the
+  system *App Shortcuts* mechanism with the menu title prefixed by three spaces.
+
+## Logging
+
+The plug-in writes `AutoCrop.log` to Lightroom's log folder (macOS:
+`~/Library/Logs/Adobe/Lightroom/LrClassicLogs/`). Each run logs the version and, per photo, the
+engine result, the orientation as read from Lightroom and the crop values applied. Ask users to
+attach it to bug reports.
+
+## Release checklist
+
+Before a public release (beta or 1.0):
+
+- [ ] `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --release`, `scripts/regress.py` clean
+- [ ] `VERSION` and `CHANGELOG.md` updated; `scripts/third_party.py` output committed
+- [ ] CI green (`.github/workflows/release.yml`; the Lua 5.1 syntax check must pass)
+- [ ] Installed from the zip on a clean Mac / macOS user account; engine starts without a Gatekeeper dialog
+- [ ] The release notes say macOS only
+- [ ] Tried on the oldest and newest Lightroom Classic available
+- [ ] Batch of about 500 photos, a corrupt file, offline photos, a virtual copy, a rotated photo
+- [ ] Release notes written; zip and `SHA256SUMS.txt` attached
+
+## Release
+
+1. Bump `VERSION` in `Info.lua`, update `CHANGELOG.md`, run `cargo test --release`.
+2. Tag `vX.Y.Z` and push; `.github/workflows/release.yml` builds the macOS universal
+   engine and attaches `AutoCrop.lrplugin.zip` to the GitHub release. (The workflow has not been
+   run yet; check the first run.)
+3. The macOS binary is ad-hoc signed only. Without an Apple Developer ID and notarisation, users
+   who download the zip may hit Gatekeeper; the plug-in tries to remove the quarantine flag on
+   first run and the README documents the manual command.
+
+## Test material
+
+Only the maintainer's own scans (camera scans of 35 mm film, `samples/`, git-ignored) are
+available. Public sets were checked: the BlueNeg negative previews (Hugging Face) are already
+cropped to the frame and useless for this. More scans, especially from other holders and
+film types, would help most.
+
+## Known gaps / ideas
+
+- macOS only. A Windows port needs a Windows build of the engine (it compiles with plain
+  `cargo build`, but has never been run), path quoting for `LrTasks.execute`, and a tester.
+- No notarised macOS binary (no Apple Developer ID): the engine is ad-hoc signed, and the plug-in
+  removes the download quarantine flag on first run.
+- Tested only on camera scans of 35 mm film from one setup; other formats and holders need
+  sample scans.
+- No update check; no localisation (English only).
+- Perspective correction is impossible with Lightroom's crop model.

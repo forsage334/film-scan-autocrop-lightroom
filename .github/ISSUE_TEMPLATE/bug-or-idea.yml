@@ -1,0 +1,21 @@
+name: Bug or idea
+description: Something other than a wrong crop
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Plug-in version
+      description: Lightroom ▸ File ▸ Plug-in Manager ▸ AutoCrop
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, or what would you like?
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines (if something failed)
+      render: text

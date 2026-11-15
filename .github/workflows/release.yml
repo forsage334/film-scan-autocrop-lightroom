@@ -1,0 +1,87 @@
+# NOTE: written but not yet run. Check the first run and adjust.
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+        working-directory: engine
+      - run: cargo clippy --release --all-targets -- -D warnings
+        working-directory: engine
+      - run: cargo test --release
+        working-directory: engine
+      - name: Third-party licence file is up to date
+        run: |
+          python3 scripts/third_party.py
+          git diff --exit-code AutoCrop.lrplugin/THIRD_PARTY_LICENSES.txt
+
+  lua:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lua 5.1 and luacheck
+        run: sudo apt-get update && sudo apt-get install -y lua5.1 luarocks && sudo luarocks install luacheck
+      - name: Syntax check with the real Lua 5.1 (Lightroom embeds 5.1)
+        run: for f in AutoCrop.lrplugin/*.lua; do luac5.1 -p "$f"; done
+      - run: luacheck AutoCrop.lrplugin
+        continue-on-error: true   # tighten once it passes cleanly
+
+  engine-mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: |
+          cd engine
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          lipo -create -output ../autocrop-mac \
+            target/aarch64-apple-darwin/release/autocrop \
+            target/x86_64-apple-darwin/release/autocrop
+          codesign -s - --force ../autocrop-mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-mac
+          path: autocrop-mac
+
+  package:
+    needs: [test, lua, engine-mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: engine-mac
+          path: mac
+      - run: |
+          mkdir -p AutoCrop.lrplugin/bin/mac
+          cp mac/autocrop-mac AutoCrop.lrplugin/bin/mac/autocrop
+          chmod +x AutoCrop.lrplugin/bin/mac/autocrop
+          zip -qr AutoCrop.lrplugin.zip AutoCrop.lrplugin -x '*.DS_Store'
+          sha256sum AutoCrop.lrplugin.zip > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AutoCrop.lrplugin
+          path: |
+            AutoCrop.lrplugin.zip
+            SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          files: |
+            AutoCrop.lrplugin.zip
+            SHA256SUMS.txt

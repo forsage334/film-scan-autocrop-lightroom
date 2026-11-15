@@ -1,0 +1,45 @@
+name: Beta feedback
+description: How AutoCrop did on a roll or batch of your scans
+labels: [beta]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing! Anything you attach here is public. Only attach scans you are happy to share.
+  - type: input
+    id: version
+    attributes:
+      label: Plug-in version
+      description: Lightroom ▸ File ▸ Plug-in Manager ▸ AutoCrop
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Lightroom Classic and macOS version
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: Camera, lens, film holder or carrier, light source, film type
+    validations:
+      required: true
+  - type: input
+    id: counts
+    attributes:
+      label: How many photos were good / slightly off / wrong?
+      placeholder: "34 good, 5 slightly off, 2 wrong (of 41)"
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What went wrong or felt odd?
+      description: Wrong crops (cut-off sides, film rim left, whole strip cropped), install problems, speed, anything unclear.
+  - type: textarea
+    id: files
+    attributes:
+      label: Scans and log lines (optional)
+      description: JPEG exports of about 2000 px with the crop reset, and the matching lines from AutoCrop.log. Say whether they may be kept as test material.
