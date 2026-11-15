@@ -62,7 +62,13 @@ added or removed (reload does not notice new files).
 3. The engine analyses each preview on its own and returns the frame as a rotated rectangle
    (centre, size, tilt, confidence) in normalised coordinates of the preview.
 4. `CropMath` converts that to Lightroom's crop settings; one `withWriteAccessDo` applies all.
-5. Low-confidence photos get the keyword `AutoCrop: check`; the dialog lists them.
+5. Low-confidence photos (below 0.5) and photos without a usable frame (below 0.35, not cropped)
+   get the keyword `AutoCrop: check`; the dialog lists them.
+
+Safety: videos are filtered out; with no selection (`getTargetPhotos` then returns the whole
+filmstrip) the user is asked first; catalog writes use a 30 s timeout; if the run throws after
+the crops were reset for the previews, the caller puts them back (`state.restore` in
+`AutoCropMenu.lua`).
 
 ## Detection engine (engine/src/lib.rs)
 

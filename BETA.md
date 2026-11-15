@@ -1,7 +1,7 @@
 # Beta testing AutoCrop
 
 AutoCrop crops camera-scanned 35 mm film frames in Lightroom Classic. It has been tested on one
-person's scans (about 26 frames, one camera and holder). **Scans from other setups are what is
+person's scans (about 30 frames, one camera and holder). **Scans from other setups are what is
 missing**, and that is what a beta tester can give.
 
 ## Who can help
@@ -45,6 +45,9 @@ and say whether they may be kept as test material. The plug-in itself sends noth
   paid Apple developer certificate). The README has the one-line fix.
 - Dark frames against a dark film rim are the hardest case. Those photos are tagged
   *AutoCrop: check*; the result dialog lists them.
+- Where the plug-in finds no usable frame it does not crop at all: the photo keeps its crop, is
+  tagged and listed. Half-frame, frames that fill the whole image and slides in dark mounts are
+  known not to work (see *Limits* in the README).
 - Mirrored (flipped) photos are skipped.
 
 Thank you!

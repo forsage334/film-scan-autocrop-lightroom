@@ -3,6 +3,21 @@
 The plug-in version is `VERSION` in `AutoCrop.lrplugin/Info.lua` and is shown in the Lightroom
 Plug-in Manager. It is raised with every change.
 
+## 0.2.0.15
+
+- **A failed run puts the crops back.** If a run stopped with an error after it had reset existing
+  crops for the previews, those crops stayed reset. They are now restored and the temp folder is
+  removed.
+- **Asks before cropping everything.** With no photo selected Lightroom hands over the whole grid
+  or filmstrip; the plug-in now asks first.
+- **Videos are left out** (and counted in the result dialog).
+- **Catalog writes wait up to 30 s** when Lightroom is busy instead of failing at once (also in
+  Restore and Reset crop).
+- **Photos without a usable frame are tagged** *AutoCrop: check* and included in *Select uncertain
+  photos*. Photos that could not be read (offline, damaged) are now listed as such.
+- Settings: the 4:3 entry no longer mentions half-frame, which is not supported.
+- Docs corrected (undo steps, File menu commands, temp-folder clean-up, beta guide).
+
 ## 0.2.0.14
 
 - **Windows build (experimental, untested).** The release workflow now also builds

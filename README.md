@@ -25,8 +25,8 @@ stored as ordinary crop settings.*
 - Works on **every photo on its own**, so frame position, size and tilt can differ from shot to
   shot. Portrait and landscape frames can be mixed in one run.
 - Works with positive and negative scans, light or dark film holders.
-- **Non-destructive**: nothing is exported or overwritten. ⌘Z / Ctrl+Z undoes the crop of a run,
-  and **Restore crops from before the last run** puts back the crops the photos had before it,
+- **Non-destructive**: nothing is exported or overwritten. ⌘Z / Ctrl+Z undoes the crop of a run
+  (twice if the photos already had a crop, because resetting it is its own step), and **Restore crops from before the last run** puts back the crops the photos had before it,
   also after restarting Lightroom. Make a catalog backup before you try it on a big batch.
 - **Local**: no uploads, no account, no internet connection needed.
 - Photos it is unsure about get the keyword **AutoCrop: check**, and the result dialog lists them
@@ -64,12 +64,17 @@ xattr -dr com.apple.quarantine /path/to/AutoCrop.lrplugin
 1. In the Library module, select the scans you want to crop.
 2. **Library ▸ Plug-in Extras ▸ Auto-crop selected photos**.
 3. Wait for the result dialog. It says how many photos were cropped and lists those it was not
-   sure about; *Select uncertain photos* selects exactly those, ready to be checked in Develop.
+   sure about and those where it found no usable frame (these keep the crop they had). Both groups
+   get the keyword *AutoCrop: check*, and *Select uncertain photos* selects exactly those, ready to
+   be checked in Develop.
+
+If nothing is selected, Lightroom hands over every photo in the grid or filmstrip; AutoCrop asks
+before it crops them all. Videos are left out.
 
 Running it again on photos that already have a crop starts from scratch with the current settings.
 **Restore crops from before the last run** takes the last run back. **Reset crop on selected
-photos** removes the crop of the selected photos (it asks first). All commands are also in
-*File ▸ Plug-in Extras*, so they work from the Develop module as well.
+photos** removes the crop of the selected photos (it asks first). The crop and restore commands
+are also in *File ▸ Plug-in Extras*, so they work from the Develop module as well.
 
 <img src="docs/images/menu.png" alt="AutoCrop commands in the File menu under Plug-in Extras" width="420">
 
@@ -88,7 +93,7 @@ selects them so you can check them first.*
 | --- | --- |
 | **Aspect ratio** | *Automatic (35 mm film)* is the default: where the sprocket holes are visible they give the size and place of the frame, otherwise 3:2 is assumed. Choose a fixed ratio for other formats, or *No aspect lock* if your frames vary. |
 | **Trim inward** | Cuts a little into the picture on every side so no thin line of film rim stays visible. Default 0.6 %. Raise it if you still see a sliver; a negative value keeps some of the rim. |
-| **Tag uncertain crops** | Adds the keyword *AutoCrop: check* to photos the detection was unsure about. |
+| **Tag uncertain crops** | Adds the keyword *AutoCrop: check* to photos the detection was unsure about and to photos where it found no usable frame. |
 
 <img src="docs/images/settings.png" alt="AutoCrop settings dialog" width="600">
 
@@ -111,8 +116,8 @@ folder and are deleted when the run ends.
 
 AutoCrop works completely on your computer. The plug-in makes no network connections and
 collects nothing. The previews it asks Lightroom for are written to a temporary folder, read by
-the bundled program, and deleted when the run ends (or at the next start, if a run was
-interrupted). Your photos and catalog are only changed by the crop settings it applies.
+the bundled program, and deleted when the run ends (if a run was interrupted, leftovers older than a day are removed at
+the next run). Your photos and catalog are only changed by the crop settings it applies.
 
 ## Uninstall
 
@@ -139,9 +144,6 @@ landscape strip and slides in dark mounts are **not supported** (see Limits).
 
 **Why is a photo tagged "AutoCrop: check"?** The frame was hard to see (dark picture edge against
 the film rim) or one side had to be worked out from the others. The crop is usually still close.
-
-**Does it need Negative Lab Pro?** No. If you use Negative Lab Pro, crop first with AutoCrop and
-convert afterwards, which is also what Negative Lab Pro recommends.
 
 ## Troubleshooting
 
@@ -174,8 +176,8 @@ Be aware of these before you run it on a big batch:
   holder. Other setups may need more work; please report them.
 - **The frame needs a visible border.** If the picture fills the whole image or reaches past its
   edge (no rim or holder on some sides), the crop is unreliable. Crops the plug-in is very unsure
-  about (confidence below about 35 %) are **not applied**: the photo keeps its crop and is listed
-  in the result dialog.
+  about (confidence below about 35 %) are **not applied**: the photo keeps its crop, is listed
+  in the result dialog and gets the keyword *AutoCrop: check*.
 - **Not supported:** half-frame film, frames that are portrait while the strip lies landscape
   (for example 6x4.5 as the film lies), and slides in dark plastic mounts.
 - **Weak spots:** very dark or very bright exposures, strongly lifted blacks, tilt of more than

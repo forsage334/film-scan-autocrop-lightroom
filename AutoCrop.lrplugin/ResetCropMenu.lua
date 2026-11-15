@@ -14,7 +14,10 @@ LrTasks.startAsyncTask(function()
     string.format("This removes the crop and tilt of %d selected photo(s), also crops you made by hand.", #photos),
     "Reset", "Cancel")
   if answer ~= "ok" then return end
-  catalog:withWriteAccessDo("AutoCrop: reset crop", function()
+  local result = catalog:withWriteAccessDo("AutoCrop: reset crop", function()
     for _, p in ipairs(photos) do p:applyDevelopSettings(CropMath.fullFrame) end
-  end)
+  end, { timeout = 30 })
+  if result == "aborted" then
+    LrDialogs.message("AutoCrop", "Lightroom was busy and the crops were not reset. Try again in a moment.", "warning")
+  end
 end)

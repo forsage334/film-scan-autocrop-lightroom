@@ -40,6 +40,14 @@ end
 
 local CHUNK = 12
 
+-- Catalog writes wait up to 30 s for Lightroom instead of failing at once when it is busy.
+local function write(catalog, name, fn)
+  local result = catalog:withWriteAccessDo(name, fn, { timeout = 30 })
+  if result == "aborted" then
+    error("Lightroom was busy and the catalog could not be changed. Wait until it has finished and try again.")
+  end
+end
+
 -- Folders left behind by an earlier run that was interrupted.
 local function cleanStaleTemp()
   local temp = LrPathUtils.getStandardFilePath("temp")
@@ -53,12 +61,36 @@ local function cleanStaleTemp()
   end
 end
 
-local function run(context)
+-- state: filled in as the run goes, so that the caller can put crops back if the run fails.
+local function run(context, state)
   local catalog = LrApplication.activeCatalog()
   local photos = catalog:getTargetPhotos()
   if #photos == 0 then
     LrDialogs.message("AutoCrop", "Select one or more photos first.", "info")
     return
+  end
+
+  -- Videos cannot be cropped; exporting them would also copy the whole file.
+  local videos = 0
+  do
+    local meta = catalog:batchGetRawMetadata(photos, { "isVideo" })
+    local stills = {}
+    for _, p in ipairs(photos) do
+      if meta[p] and meta[p].isVideo then videos = videos + 1 else stills[#stills + 1] = p end
+    end
+    photos = stills
+  end
+  if #photos == 0 then
+    LrDialogs.message("AutoCrop", "Only videos are selected. AutoCrop works on photos.", "info")
+    return
+  end
+
+  -- With nothing selected Lightroom hands over every photo in the grid or filmstrip.
+  if catalog:getTargetPhoto() == nil then
+    local answer = LrDialogs.confirm("No photos are selected",
+      string.format("AutoCrop would run on all %d photos shown in the grid or filmstrip. Crop them all?", #photos),
+      string.format("Crop all %d photos", #photos), "Cancel")
+    if answer ~= "ok" then return end
   end
 
   local settings = Settings.load()
@@ -70,6 +102,7 @@ local function run(context)
   local workDir = LrPathUtils.child(LrPathUtils.getStandardFilePath("temp"), "autocrop-" .. tostring(os.time()))
   LrFileUtils.createAllDirectories(workDir)
   local function cleanup() LrFileUtils.delete(workDir) end
+  state.cleanup = cleanup
 
   logger:info("AutoCrop " .. Version .. " started on " .. #photos .. " photo(s)")
 
@@ -82,16 +115,20 @@ local function run(context)
     if not CropMath.isFullFrame(original[p.localIdentifier]) then changed[#changed + 1] = p end
   end
   if #changed > 0 then
-    catalog:withWriteAccessDo("AutoCrop: prepare", function()
+    -- from here on a failed run must put the crops back (see the caller)
+    state.restore = function()
+      write(catalog, "AutoCrop: restore crops", function()
+        for _, p in ipairs(changed) do p:applyDevelopSettings(original[p.localIdentifier]) end
+      end)
+    end
+    write(catalog, "AutoCrop: prepare", function()
       for _, p in ipairs(changed) do p:applyDevelopSettings(CropMath.fullFrame) end
     end)
   end
 
   local function restore()
-    if #changed == 0 then return end
-    catalog:withWriteAccessDo("AutoCrop: restore crops", function()
-      for _, p in ipairs(changed) do p:applyDevelopSettings(original[p.localIdentifier]) end
-    end)
+    if state.restore then state.restore() end
+    state.restore = nil
   end
 
   -- 2. Render small previews.
@@ -193,19 +230,37 @@ local function run(context)
   end
 
   -- 4. Apply crops in one undoable step.
-  local applied, flagged = 0, {}
+  -- flagged: cropped but uncertain. noFrame: analysed, but no usable frame (keeps its crop).
+  -- unreadable: could not be rendered or analysed. mirrored: not supported.
+  local applied, flagged, noFrame, unreadable = 0, {}, {}, {}
   local toRestore, mirrored, appliedPhotos = {}, {}, {}
-  for _, p in ipairs(failed) do toRestore[#toRestore + 1] = p end
+  for _, p in ipairs(failed) do
+    unreadable[#unreadable + 1] = p
+    toRestore[#toRestore + 1] = p
+  end
 
-  catalog:withWriteAccessDo("AutoCrop", function()
+  write(catalog, "AutoCrop", function()
     local flagKeyword, alreadyFlagged = nil, {}
     if settings.flagLowConfidence then
       flagKeyword = catalog:createKeyword(FLAG_KEYWORD, {}, false, nil, true)
       for _, p in ipairs(flagKeyword:getPhotos()) do alreadyFlagged[p.localIdentifier] = true end
     end
+    local function tag(photo)
+      if flagKeyword and not alreadyFlagged[photo.localIdentifier] then photo:addKeyword(flagKeyword) end
+    end
     for id, photo in pairs(photoById) do
       local r = results[id]
-      if r and r.ok and r.confidence >= MIN_CONFIDENCE then
+      if not (r and r.ok) then
+        logger:info(photo:getFormattedMetadata("fileName") .. " could not be analysed: " .. tostring(r and r.error or engineError))
+        unreadable[#unreadable + 1] = photo
+        toRestore[#toRestore + 1] = photo
+      elseif r.confidence < MIN_CONFIDENCE then
+        logger:info(string.format("%s no usable frame (conf=%.2f): crop left as it was",
+          photo:getFormattedMetadata("fileName"), r.confidence))
+        noFrame[#noFrame + 1] = photo
+        toRestore[#toRestore + 1] = photo
+        tag(photo)
+      else
         local orientation, orientationInfo = Orientation.resolve(photo)
         if orientation == "unsupported" then
           logger:info(photo:getFormattedMetadata("fileName") .. " is mirrored: skipped [" .. orientationInfo .. "]")
@@ -221,19 +276,18 @@ local function run(context)
           appliedPhotos[#appliedPhotos + 1] = photo
           if r.confidence < 0.5 then
             flagged[#flagged + 1] = photo
-            if flagKeyword and not alreadyFlagged[photo.localIdentifier] then photo:addKeyword(flagKeyword) end
+            tag(photo)
           elseif flagKeyword and alreadyFlagged[photo.localIdentifier] then
             photo:removeKeyword(flagKeyword)
           end
         end
-      else
-        toRestore[#toRestore + 1] = photo
       end
     end
     for _, p in ipairs(toRestore) do
       if not CropMath.isFullFrame(original[p.localIdentifier]) then p:applyDevelopSettings(original[p.localIdentifier]) end
     end
   end)
+  state.restore = nil   -- the crops are final from here on
 
   -- remember what the photos looked like before, so the run can be taken back
   local items = {}
@@ -260,31 +314,35 @@ local function run(context)
   end
 
   local msg = string.format("Cropped %d of %d photos.", applied, total)
-  local info = ""
+  local parts = {}
+  local tagged = settings.flagLowConfidence and (" (tagged “" .. FLAG_KEYWORD .. "”)") or ""
   if #flagged > 0 then
-    info = info .. string.format("Not sure about %d photo(s)%s:\n%s", #flagged,
-      settings.flagLowConfidence and (" (tagged “" .. FLAG_KEYWORD .. "”)") or "", names(flagged))
+    parts[#parts + 1] = string.format("Not sure about %d photo(s)%s:\n%s", #flagged, tagged, names(flagged))
+  end
+  if #noFrame > 0 then
+    parts[#parts + 1] = string.format("Found no usable frame in %d photo(s); they kept their previous crop%s:\n%s",
+      #noFrame, tagged, names(noFrame))
+  end
+  if #unreadable > 0 then
+    parts[#parts + 1] = string.format("Could not read %d photo(s) (offline, missing or damaged file?); they kept their previous crop:\n%s",
+      #unreadable, names(unreadable))
   end
   if #mirrored > 0 then
-    if info ~= "" then info = info .. "\n\n" end
-    info = info .. string.format("Skipped %d mirrored photo(s), which are not supported yet:\n%s", #mirrored, names(mirrored))
+    parts[#parts + 1] = string.format("Skipped %d mirrored photo(s), which are not supported yet:\n%s", #mirrored, names(mirrored))
   end
-  local other = #toRestore - #mirrored
-  if other > 0 then
-    if info ~= "" then info = info .. "\n\n" end
-    local list = {}
-    for _, p in ipairs(toRestore) do
-      local isMirrored = false
-      for _, m in ipairs(mirrored) do if m == p then isMirrored = true end end
-      if not isMirrored then list[#list + 1] = p end
-    end
-    info = info .. string.format("Found no usable frame in %d photo(s); they kept their previous crop:\n%s", other, names(list))
+  if videos > 0 then
+    parts[#parts + 1] = string.format("Left out %d video(s).", videos)
   end
+  local info = table.concat(parts, "\n\n")
 
-  if #flagged > 0 then
+  -- photos worth a look: uncertain crops and photos without a usable frame
+  local check = {}
+  for _, p in ipairs(flagged) do check[#check + 1] = p end
+  for _, p in ipairs(noFrame) do check[#check + 1] = p end
+  if #check > 0 then
     local choice = LrDialogs.confirm(msg, info, "Select uncertain photos", "OK")
     if choice == "ok" then
-      catalog:setSelectedPhotos(flagged[1], flagged)
+      catalog:setSelectedPhotos(check[1], check)
     end
   else
     LrDialogs.message(msg, info ~= "" and info or nil, "info")
@@ -293,7 +351,21 @@ end
 
 LrTasks.startAsyncTask(function()
   LrFunctionContext.callWithContext("AutoCrop", function(context)
-    local ok, err = LrTasks.pcall(run, context)
-    if not ok then LrDialogs.message("AutoCrop", "Unexpected error: " .. tostring(err), "critical") end
+    local state = {}
+    local ok, err = LrTasks.pcall(run, context, state)
+    if not ok then
+      logger:error("run failed: " .. tostring(err))
+      -- put back the crops that were reset for the previews, and remove the temp folder
+      local note = ""
+      if state.restore then
+        if LrTasks.pcall(state.restore) then
+          note = "\n\nThe crops your photos had before the run were put back."
+        else
+          note = "\n\nThe crops your photos had before the run could not be put back automatically. Use Edit ▸ Undo."
+        end
+      end
+      if state.cleanup then LrTasks.pcall(state.cleanup) end
+      LrDialogs.message("AutoCrop", "Unexpected error: " .. tostring(err) .. note, "critical")
+    end
   end)
 end)

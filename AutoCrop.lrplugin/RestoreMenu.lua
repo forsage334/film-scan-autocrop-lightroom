@@ -27,9 +27,13 @@ LrTasks.startAsyncTask(function()
     local photo = catalog:findPhotoByUuid(item.uuid)
     if photo then photos[#photos + 1] = { photo = photo, crop = item.crop } else missing = missing + 1 end
   end
-  catalog:withWriteAccessDo("AutoCrop: restore earlier crops", function()
+  local result = catalog:withWriteAccessDo("AutoCrop: restore earlier crops", function()
     for _, e in ipairs(photos) do e.photo:applyDevelopSettings(e.crop) end
-  end)
+  end, { timeout = 30 })
+  if result == "aborted" then
+    LrDialogs.message("AutoCrop", "Lightroom was busy and nothing was restored. Try again in a moment.", "warning")
+    return
+  end
   LastRun.clear()
   logger:info(string.format("restored %d crop(s), %d photo(s) not found", #photos, missing))
   local msg = string.format("Restored the crops of %d photo(s).", #photos)
