@@ -10,7 +10,7 @@ return {
   sectionsForTopOfDialog = function(f, _)
     return {
       {
-        title = "AutoCrop for film scans " .. Version,
+        title = "AutoCrop for print and film scans " .. Version,
         f:row {
           f:static_text { title = "Author:", width = 70, alignment = "right" },
           f:static_text { title = "Alexander Giagoulas" },

@@ -1,7 +1,35 @@
 # Changelog
 
 The plug-in version is `VERSION` in `AutoCrop.lrplugin/Info.lua` and is shown in the Lightroom
-Plug-in Manager. It is raised with every change.
+Plug-in Manager. It is raised with every change. Versions up to 0.2.0.15 are those of the
+[original project](https://github.com/agiagoulas/film-scan-autocrop-lightroom); from 0.3.0.16 on they
+belong to this fork.
+
+## 0.3.0.16
+
+First version of this fork. Tested with simulated scans and a simulated Lightroom, not yet confirmed
+in Lightroom itself.
+
+- **Prints and scanner scans.** New scan type for flatbed and film-scanner scans that are already
+  cropped to the picture and only have white around it (on all sides, on some, or as thin wedges
+  next to a slightly tilted print). It has its own detector (`engine/src/print.rs`), its own trim
+  setting (default 0.2 %) and can take off the print's white paper border as well. Scans without a
+  white edge are left alone.
+- **The new scan type is the default.** For film choose *Film photographed with a camera* in the
+  settings; its detection is unchanged.
+- **Print scans are read directly.** JPEG, TIFF and PNG files no longer go through a Lightroom
+  export, and existing crops are not reset first. Other formats still use previews.
+- **A failing Lightroom call no longer ends the run.** On Windows 0.2.0.15 stopped with *bad argument
+  #2 to 'format' (number expected, got string)*, an error from inside Lightroom whose cause is not
+  confirmed. If Lightroom cannot render previews, the files themselves are now used where
+  possible; problems with the log, the progress bar or the keyword are ignored; a refused crop is
+  listed for that photo only. An unexpected error now says what the plug-in was doing.
+- A missing detection engine is reported before the run starts.
+- Engine: errors are passed on to the message; 16-bit scans of a full page at 1200 dpi can be read;
+  numbers are written with a decimal point on systems that use a comma; file names with non-English
+  letters are safe.
+- Docs: README, developer notes and the other guides cover both scan types and Windows; the log
+  folder on Windows is corrected.
 
 ## 0.2.0.15
 

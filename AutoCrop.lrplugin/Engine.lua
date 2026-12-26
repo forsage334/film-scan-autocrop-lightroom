@@ -16,10 +16,11 @@ local function quote(p)
 end
 
 local function binaryPath()
+  local bin = LrPathUtils.child(_PLUGIN.path, "bin")
   if WIN_ENV then
-    return LrPathUtils.child(LrPathUtils.child(_PLUGIN.path, "bin/win"), "autocrop.exe")
+    return LrPathUtils.child(LrPathUtils.child(bin, "win"), "autocrop.exe")
   end
-  return LrPathUtils.child(LrPathUtils.child(_PLUGIN.path, "bin/mac"), "autocrop")
+  return LrPathUtils.child(LrPathUtils.child(bin, "mac"), "autocrop")
 end
 
 local function run(cmd)
@@ -31,14 +32,29 @@ local function run(cmd)
   return LrTasks.execute(cmd)
 end
 
--- images: array of { id = "...", path = "..." }; options: { aspect, margin, ... }
--- Returns a table keyed by id, or nil, errorMessage.
-function M.detect(images, options, workDir, tag)
-  tag = tag or "1"
+local function readAll(path)
+  local f = io.open(path, "r")
+  if not f then return nil end
+  local text = f:read("*a")
+  f:close()
+  return text
+end
+
+-- nil if the engine is in place, otherwise a message for the user.
+function M.missing()
   local exe = binaryPath()
-  if not LrFileUtils.exists(exe) then
-    return nil, "Detection engine not found at " .. exe .. ". Run scripts/build.sh first (macOS) or reinstall the plug-in."
-  end
+  if LrFileUtils.exists(exe) then return nil end
+  return "The detection engine is missing: " .. exe .. "\n\nInstall the plug-in from the finished zip file (the source code alone does not contain it), or check whether an antivirus program removed it."
+end
+
+-- images: array of { id = "...", path = "..." }; options: { mode, aspect, margin, ... }
+-- threads: how many images to analyse at once (nil: one per core, at most 8).
+-- Returns a table keyed by id, or nil, errorMessage.
+function M.detect(images, options, workDir, tag, threads)
+  tag = tag or "1"
+  local missing = M.missing()
+  if missing then return nil, missing end
+  local exe = binaryPath()
   if MAC_ENV then
     -- best effort: downloaded plugins are quarantined and may lose the exec bit
     run("chmod +x " .. quote(exe) .. " 2>/dev/null; xattr -dr com.apple.quarantine " .. quote(exe) .. " 2>/dev/null")
@@ -46,21 +62,22 @@ function M.detect(images, options, workDir, tag)
 
   local manifestPath = LrPathUtils.child(workDir, "manifest-" .. tag .. ".json")
   local outPath = LrPathUtils.child(workDir, "result-" .. tag .. ".json")
-  LrFileUtils.delete(outPath)
+  local errPath = LrPathUtils.child(workDir, "engine-" .. tag .. ".txt")
+  if LrFileUtils.exists(outPath) then LrFileUtils.delete(outPath) end
 
   local f = io.open(manifestPath, "w")
   if not f then return nil, "Cannot write " .. manifestPath end
   f:write(json.encode({ options = options, images = images }))
   f:close()
 
-  local code = run(quote(exe) .. " detect --manifest " .. quote(manifestPath) .. " --out " .. quote(outPath))
+  local code = run(quote(exe) .. " detect --manifest " .. quote(manifestPath) .. " --out " .. quote(outPath)
+    .. (threads and (" --threads " .. tostring(threads)) or "") .. " 2> " .. quote(errPath))
   if code ~= 0 or not LrFileUtils.exists(outPath) then
-    return nil, "Detection engine failed (exit code " .. tostring(code) .. ")"
+    local said = (readAll(errPath) or ""):gsub("%s+$", "")
+    return nil, "Detection engine failed (exit code " .. tostring(code) .. ")" .. (said ~= "" and ("\n" .. said) or "")
   end
 
-  local rf = io.open(outPath, "r")
-  local text = rf:read("*a")
-  rf:close()
+  local text = readAll(outPath) or ""
   local ok, parsed = pcall(json.decode, text)
   if not ok or type(parsed) ~= "table" or not parsed.results then
     return nil, "Could not read the engine's result file"

@@ -5,7 +5,8 @@ local escapes = { ['"'] = '\\"', ['\\'] = '\\\\', ['\b'] = '\\b', ['\f'] = '\\f'
                   ['\n'] = '\\n', ['\r'] = '\\r', ['\t'] = '\\t' }
 
 local function encodeString(s)
-  return '"' .. s:gsub('[%c"\\]', function(c)
+  -- control characters by number: %c depends on the locale and could hit parts of UTF-8 letters
+  return '"' .. s:gsub('[%z\1-\31\127"\\]', function(c)
     return escapes[c] or string.format("\\u%04x", c:byte())
   end) .. '"'
 end
@@ -20,7 +21,9 @@ local function encode(v)
   local tv = type(v)
   if tv == "nil" then return "null"
   elseif tv == "boolean" then return tostring(v)
-  elseif tv == "number" then return string.format("%.9g", v)
+  elseif tv == "number" then
+    -- JSON wants a decimal point, also where the system writes a comma
+    return (string.format("%.9g", v):gsub(",", "."))
   elseif tv == "string" then return encodeString(v)
   elseif tv == "table" then
     local out = {}
@@ -107,7 +110,7 @@ decodeValue = function(s, i)
   else
     local num = s:match("^-?%d+%.?%d*[eE]?[+-]?%d*", i)
     if not num or num == "" then error("unexpected character at " .. i) end
-    return tonumber(num), i + #num
+    return tonumber(num) or tonumber((num:gsub("%.", ","))), i + #num
   end
 end
 

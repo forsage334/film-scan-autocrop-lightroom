@@ -14,9 +14,22 @@ M.aspects = {
   { title = "65:24 (XPan)", value = 65 / 24 },
 }
 
+-- "print": flatbed or film-scanner scans, a picture with nothing but white around it.
+-- "film": film photographed with a camera, a picture inside a film rim.
+M.scanTypes = {
+  { title = "Prints and scanner scans (white around the picture)", value = "print" },
+  { title = "Film photographed with a camera (film rim visible)", value = "film" },
+}
+
 M.defaults = {
+  scanType = "print",
+  -- prints
+  removePaperBorder = true,
+  printTrimPercent = 0.2,
+  -- film
   aspect = "auto",
   trimPercent = 0.6,
+  -- both
   flagLowConfidence = true,
 }
 
