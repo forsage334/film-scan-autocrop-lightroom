@@ -3,24 +3,33 @@
 AutoCrop is a Lightroom Classic plug-in (Lua) plus a small detection engine (Rust) that the
 plug-in runs as a separate program. User documentation is in [README.md](README.md).
 
+This repository is a fork of [agiagoulas/film-scan-autocrop-lightroom](https://github.com/agiagoulas/film-scan-autocrop-lightroom).
+The fork adds the print detector, reading scan files without a preview, runs that survive a failing
+Lightroom call, and the work on Windows. The film detector is the original one, unchanged.
+
 ```
 AutoCrop.lrplugin/     the plug-in (what users install)
   Info.lua             manifest, VERSION, menu items
-  AutoCropMenu.lua     main command: previews -> engine -> crop settings
+  AutoCropMenu.lua     main command: scan files or previews -> engine -> crop settings
   CropMath.lua         engine result -> Lightroom crop settings (see below)
   Orientation.lua      reads the photo's rotation from Lightroom
   Engine.lua           runs bin/<os>/autocrop, reads its JSON
   Settings*.lua        preferences and the settings dialog
   PluginInfoProvider.lua  Plug-in Manager panel
+  LastRun.lua, RestoreMenu.lua   the crops before the last run, and putting them back
   ResetCropMenu.lua, SettingsMenu.lua, Version.lua, json.lua
   bin/mac, bin/win     the engine binaries (built, not committed)
 engine/                Rust crate: detection library + command line
-scripts/build.sh       builds the engine, fills bin/, zips the plug-in
+  src/lib.rs           options, result and the film detector
+  src/print.rs         the print detector
+  src/main.rs          command line: manifest in, JSON results out, several images at once
+  tests/               synthetic tests: synthetic.rs (film), print.rs (prints)
+scripts/build.sh       builds the macOS engine, fills bin/, zips the plug-in
 scripts/install-shortcut.sh   macOS helper to bind a key to the menu command
 Makefile               shortcuts: make test | build | regress | version | release
 scripts/version.py, release_check.py   version from Info.lua; pre-release checks
-scripts/regress.py     regression check of the engine on the local scans in samples/
-scripts/stress_test.py robustness test on synthetic border variants (see below)
+scripts/regress.py     regression check of the film detector on the local scans in samples/
+scripts/stress_test.py robustness test of the film detector on synthetic border variants
 .github/workflows/     CI: tests and release packaging
 docs/images/           images for the README
 samples/               local test scans (git-ignored, private)
@@ -32,8 +41,31 @@ Requires Rust (stable) and, for the Lua checks, any Lua 5.1 interpreter (`luajit
 is a quick syntax check; Lightroom embeds Lua 5.1).
 
 ```bash
-cd engine && cargo test --release        # synthetic tests
-./scripts/build.sh                       # universal macOS binary + dist/AutoCrop.lrplugin.zip
+cd engine && cargo test --release        # synthetic tests, film and prints
+./scripts/build.sh                       # macOS: universal binary + dist/AutoCrop.lrplugin.zip
+```
+
+**On Windows** (PowerShell, Rust with its default MSVC toolchain):
+
+```powershell
+cd engine
+cargo build --release
+New-Item -ItemType Directory -Force ..\AutoCrop.lrplugin\bin\win
+Copy-Item target\release\autocrop.exe ..\AutoCrop.lrplugin\bin\win\
+```
+
+The `AutoCrop.lrplugin` folder is then complete and can be added in the Plug-in Manager.
+
+**The Windows engine from Linux** (needs the target `x86_64-pc-windows-gnu` from `rustup` and the
+package `gcc-mingw-w64-x86-64`). This is how the tested build of 0.3.0.16 was made:
+
+```bash
+cd engine
+CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+  RUSTFLAGS="-C target-feature=+crt-static" \
+  cargo build --release --target x86_64-pc-windows-gnu
+mkdir -p ../AutoCrop.lrplugin/bin/win
+cp target/x86_64-pc-windows-gnu/release/autocrop.exe ../AutoCrop.lrplugin/bin/win/
 ```
 
 Try the engine on real scans and write overlays showing what it found (green = confident,
@@ -48,6 +80,9 @@ AutoCrop.lrplugin/bin/mac/autocrop detect --manifest /tmp/m.json --out /tmp/out.
 AUTOCROP_DEBUG=1 ...    # also prints the edge candidates of every search step
 ```
 
+That is the film detector, the engine's default. For prints use the options the plug-in sends:
+`{"mode": "print", "margin": -0.002, "paper_border": true}`.
+
 **Bump the version with every change.** `VERSION` in `AutoCrop.lrplugin/Info.lua` (the `build`
 number for ordinary changes) and a line in `CHANGELOG.md`. The number shows in the Plug-in
 Manager, the settings dialog and the log, which is how you can tell which build Lightroom runs.
@@ -56,21 +91,34 @@ added or removed (reload does not notice new files).
 
 ## How a run works
 
-1. Photos with an existing crop are reset to full frame (so previews show everything).
-2. `LrExportSession` renders 2000 px JPEG previews into a temp folder (the engine works at 1000 px;
-   an exact 2:1 reduction keeps results steady, 1600 px changed the outcome on some scans).
-3. The engine analyses each preview on its own and returns the frame as a rotated rectangle
-   (centre, size, tilt, confidence) in normalised coordinates of the preview.
-4. `CropMath` converts that to Lightroom's crop settings; one `withWriteAccessDo` applies all.
-5. Low-confidence photos (below 0.5) and photos without a usable frame (below 0.35, not cropped)
+1. The current crops are read, to put them back where nothing is changed and for *Restore crops
+   from before the last run*.
+2. **Prints:** JPEG, TIFF and PNG files go to the engine as they are (`detectFiles` in
+   `AutoCropMenu.lua`). No preview is needed and existing crops are not touched. What the engine
+   cannot read (raw files, PSD, a damaged file) goes on with step 3.
+3. **Film, and what is left of the prints:** photos with an existing crop are reset to full frame (so
+   previews show everything), then `LrExportSession` renders 2000 px JPEG previews into a temp
+   folder. The film detector works at 1000 px; an exact 2:1 reduction keeps results steady, 1600 px
+   changed the outcome on some scans. If Lightroom cannot make the previews at all, film scans are
+   read from their files too, where the engine can.
+4. The engine analyses each image on its own and returns the picture as a rotated rectangle (centre,
+   size, tilt, confidence) in normalised coordinates of that image. For a print without a white edge
+   it returns `clean`, and the photo is left alone.
+5. `CropMath` converts that to Lightroom's crop settings; one `withWriteAccessDo` applies all. A
+   preview shows the photo as it is rotated in Lightroom. The pixels of the file are already in the
+   unrotated frame that crops are stored in, so results from files are converted as if the photo
+   were not rotated (`fromFile`).
+6. Low-confidence photos (below 0.5) and photos without a usable frame (below 0.35, not cropped)
    get the keyword `AutoCrop: check`; the dialog lists them.
 
 Safety: videos are filtered out; with no selection (`getTargetPhotos` then returns the whole
-filmstrip) the user is asked first; catalog writes use a 30 s timeout; if the run throws after
-the crops were reset for the previews, the caller puts them back (`state.restore` in
-`AutoCropMenu.lua`).
+filmstrip) the user is asked first; catalog writes use a 30 s timeout. A failure stays as small as
+possible: a photo that the engine cannot read or whose crop Lightroom refuses is listed and the
+others go on, and a problem with the log, the progress bar, the keyword or the list for *Restore*
+does not stop a run. If the run throws anyway, the caller puts back the crops that were reset for the
+previews (`state.restore`) and names the step it was in (`state.step`).
 
-## Detection engine (engine/src/lib.rs)
+## Film detector (engine/src/lib.rs)
 
 Classic image processing, deterministic, no machine learning. Per image:
 
@@ -108,6 +156,43 @@ on about thirty real 35 mm camera scans plus synthetic frames. When a scan fails
 `AUTOCROP_DEBUG=1` and look at the candidate list before changing anything, then re-run *all*
 samples to check for regressions (a change that fixes one scan has broken others before).
 
+## Print detector (engine/src/print.rs)
+
+Used with `"mode": "print"`. Same principles, but a separate detector: a print has no rim or
+sprocket holes, any proportions, and only white around it. It works at 1400 px, in colour:
+
+1. **White**: the light, colourless tones in a thin ring along the image border. There can be up to
+   three candidates (a pale sky that reaches the border is one too); each is tried, and the one
+   that gives the clearest edges wins.
+2. **Rays** run inwards from every pixel of the border until the image stops being white. Slow
+   changes (uneven light) are followed, specks of dust are skipped.
+3. **Tilt**, up to 10°: the angle at which the ends of the rays line up best, refined with a
+   straight-line fit over all sides together.
+4. **Sides**: the line with the most ray ends on it and the fewest outside it. Rays that start in
+   the picture mean that the picture reaches the image border; that side is *open* and is not cropped.
+5. **Evidence**: at least one side needs 60 % of its length on one line, or two sides need a thin
+   wedge at the same tilt. Otherwise the scan counts as `clean`. In the simulated scans a real white
+   edge had 85 % or more on its best side, and lines that were only picture content stayed below 35 %.
+6. **Paper border** (`paper_border`): a light, even band of one tone on at least three sides. If the
+   fourth side cannot be seen, it gets the width of the others and the photo is tagged.
+7. **Settle**: the edge moves past blur and the shadow of the scanner (grey and much more even than a
+   picture), by at most 1.5 %.
+8. **Confidence** follows the worst side. White that fades into the picture instead of ending at an
+   edge (a washed-out sky) limits it to 0.45, so the photo is tagged.
+
+The thresholds were set on simulated scans: about thirty sample photos placed on white with tilt,
+uneven light, shadow, dust, noise and paper borders, with the true crop known. Of 980 such scans 967
+were cropped correctly: less than 0.4 % white left, and less than 4 % of the picture lost (12 % for
+tilted scans without a margin on some sides, where straightening costs the corners). Of the other 13,
+ten kept a thin sliver of white, two kept their paper border, and one lost a little more than that. In
+a separate set of 70 pictures whose sky fades to white 45 were correct, and 21 of the 25 others were
+tagged or not cropped. The generator is not in the repository; `engine/tests/print.rs` covers the
+basic cases. **Real scans are missing**, and they matter more than any of these numbers.
+
+An automatic choice between film and print was tried and dropped: a film strip on a light table has
+white around it too, and prints without a white edge then went to the film detector, which cut into
+the picture.
+
 ## What Lightroom does with crops (found by experiment)
 
 - `CropLeft/Top` and `CropRight/Bottom` are **two opposite corners of the tilted crop
@@ -129,9 +214,11 @@ correctly; new problem scans go into other folders such as `samples/cropissues/`
 by more than 1.2 % of the image or 0.35°, new and missing scans. Run it after every change to
 the engine. Accept new results with `scripts/regress.py --update` only after looking at the
 overlays (`--overlays DIR`). A change that improves one scan has broken another before.
+This covers the film detector only.
 
 ## Stress test (robustness beyond the maintainer's setup)
 
+This one is for the film detector as well.
 `python3 scripts/stress_test.py [--n 12] [--only 20,44] [--keep DIR]` (needs `numpy` and `Pillow`)
 cuts real pictures out of `samples/good` and places them into synthetic surroundings that imitate
 other camera-scanning setups, with the true frame known: strip on a light table, black masks,
@@ -159,16 +246,26 @@ a black mask, dark exposures and lifted blacks.
 - *Reload Plug-in* does not notice newly added Lua files; restart Lightroom.
 - `LrTasks.execute` runs the engine through a shell: paths are single-quoted (see `Engine.lua`).
   On Windows paths get double quotes and the whole command is wrapped in one more pair of quotes
-  (`cmd /c` strips the outer pair); see `Engine.lua`. This is untested, see *Windows* below.
+  (`cmd /c` strips the outer pair); see `Engine.lua` and *Windows* below.
+- **An error message without file and line comes from inside a Lightroom call.** Errors in the
+  plug-in's own code start with something like `AutoCropMenu.lua:123:`, errors from Adobe's compiled
+  modules do not. Version 0.2.0.15 stopped on Windows with `bad argument #2 to 'format' (number
+  expected, got string)`. The plug-in's own `string.format` calls were checked and cannot cause it.
+  The call that does has not been identified; the preview export is the main suspect. Since 0.3.0.16
+  the message names the step, and `AutoCrop.log` lists the steps.
+- Lua's `%c` pattern and the decimal separator of `string.format` follow the system's locale. `json.lua`
+  therefore names control characters by number and always writes a decimal point.
 - Lightroom has no API for shortcuts or context-menu entries. The macOS shortcut script uses the
   system *App Shortcuts* mechanism with the menu title prefixed by three spaces.
 
 ## Logging
 
 The plug-in writes `AutoCrop.log` to Lightroom's log folder (macOS:
-`~/Library/Logs/Adobe/Lightroom/LrClassicLogs/`). Each run logs the version and, per photo, the
-engine result, the orientation as read from Lightroom and the crop values applied. Ask users to
-attach it to bug reports.
+`~/Library/Logs/Adobe/Lightroom/LrClassicLogs/`, Windows:
+`%LOCALAPPDATA%\Adobe\Lightroom\Logs\LrClassicLogs\`). Each run logs the version, the scan type and
+its steps, and per photo whether the file or a preview was analysed, the engine result, the
+orientation as read from Lightroom and the crop values applied. Ask users to attach it to bug
+reports.
 
 ## Release checklist
 
@@ -178,7 +275,10 @@ Before a public release (beta or 1.0):
 - [ ] `VERSION` and `CHANGELOG.md` updated; `scripts/third_party.py` output committed
 - [ ] CI green (`.github/workflows/release.yml`; the Lua 5.1 syntax check must pass)
 - [ ] Installed from the zip on a clean Mac / macOS user account; engine starts without a Gatekeeper dialog
-- [ ] The release notes say macOS only
+- [ ] Installed from the zip on Windows; a batch runs without an error dialog
+- [ ] Prints: a JPEG, a 16-bit TIFF, a file only Lightroom can read, a scan without a white edge, a scan
+      rotated in Lightroom, a file name with non-English letters
+- [ ] The release notes say what was tested on which system
 - [ ] Tried on the oldest and newest Lightroom Classic available
 - [ ] Batch of about 500 photos, a corrupt file, offline photos, a virtual copy, a rotated photo
 - [ ] Release notes written; zip and `SHA256SUMS.txt` attached
@@ -189,42 +289,55 @@ Before a public release (beta or 1.0):
 2. Commit and push to `main`, then run `make release`. It checks that the tree is clean and pushed,
    that `CHANGELOG.md` has the version and that the tag is new, then creates and pushes the tag
    `v<VERSION>` (the version is read from `Info.lua`, so tag and plug-in always agree; `make
-   check-release` only checks). Pushing the tag is what starts the release build: `.github/workflows/release.yml` builds the macOS universal engine and
-   attaches `AutoCrop.lrplugin.zip` and `SHA256SUMS.txt` to the GitHub release. (The release step
-   itself has not run yet; check the first tagged run.)
+   check-release` only checks). Pushing the tag is what starts the release build:
+   `.github/workflows/release.yml` builds the engines for macOS and Windows and attaches
+   `AutoCrop.lrplugin.zip` and `SHA256SUMS.txt` to the GitHub release. (The release step itself has
+   not run in this fork yet; check the first tagged run.) Without `make`, for example on Windows:
+   `git tag -a v0.3.0.16 -m "AutoCrop 0.3.0.16"` and `git push origin v0.3.0.16`.
+   In a fork GitHub Actions has to be switched on once, on the *Actions* tab. The same workflow also
+   runs for every push to `main`; the finished zip is then under *Artifacts* on the page of the run.
 3. The macOS binary is ad-hoc signed only. Without an Apple Developer ID and notarisation, users
    who download the zip may hit Gatekeeper; the plug-in tries to remove the quarantine flag on
    first run and the README documents the manual command.
 
 ## Test material
 
-Only the maintainer's own scans (camera scans of 35 mm film, `samples/`, git-ignored) are
-available. Public sets were checked: the BlueNeg negative previews (Hugging Face) are already
-cropped to the frame and useless for this. More scans, especially from other holders and
-film types, would help most.
+Film: only the original author's own scans (camera scans of 35 mm film, `samples/`, git-ignored) were
+used, and they are not in the repository. Public sets were checked: the BlueNeg negative previews
+(Hugging Face) are already cropped to the frame and useless for this. More scans, especially from
+other holders and film types, would help most.
 
-## Windows (experimental, untested)
+Prints: no real scans so far, only simulated ones (see *Print detector*).
 
-Since 0.2.0.14 the pieces exist but nobody has run them on Windows:
+## Windows
+
+What exists:
 
 - CI (`engine-win` job in `release.yml`) builds and tests `autocrop.exe` on `windows-latest`; the
   `package` job puts it in `AutoCrop.lrplugin/bin/win/`, so the release zip contains both engines.
-  `scripts/build.sh` builds the macOS engine only.
-- `Engine.lua` runs `bin/win/autocrop.exe` with Windows quoting (see pitfalls above).
+  `scripts/build.sh` builds the macOS engine only; *Build and test* shows how to build the Windows one.
+- `Engine.lua` runs `bin\win\autocrop.exe` with Windows quoting (see pitfalls above).
 - The quarantine/`chmod` step is macOS-only and skipped on Windows.
 
-To finish it a tester needs to run a roll on Windows and send `AutoCrop.log` (Lightroom's log
-folder, `%APPDATA%\Adobe\Lightroom\Logs\LrClassicLogs\` on Windows). Likely trouble spots:
-quoting of paths with spaces or non-ASCII characters, temp-folder paths, and SmartScreen / antivirus
-warnings for the unsigned exe. When a tester confirms it works, change the README requirements,
-the BETA text and the release notes, and add a SmartScreen note ("More info", "Run anyway").
+What was tested for 0.3.0.16: the Windows engine (built with MinGW) under Wine, started by the
+plug-in's own Lua code through `cmd /c`, against a simulated Lightroom SDK. That covered paths with
+spaces, `&`, `%` and non-English letters, 16-bit TIFF, rotated and already cropped photos, a missing
+engine, a damaged file, cancelling, and Lightroom calls that fail.
+
+What is open: a run in Lightroom on Windows. The original 0.2.0.15 starts there but stopped with the
+`format` error described under pitfalls. Also open are SmartScreen or antivirus warnings for the
+unsigned exe. When it is confirmed, update the notes in the README (*Beta* at the top, *Limits*).
 
 ## Known gaps / ideas
 
-- Windows is experimental and untested (see below). The README and beta text still say macOS only.
+- 0.3.0.16 has not been confirmed in Lightroom itself, neither on Windows nor on macOS (see
+  *Windows* above).
+- The print detector has not seen real scans yet. It handles one picture per scan, and only white or
+  light grey around it.
 - No notarised macOS binary (no Apple Developer ID): the engine is ad-hoc signed, and the plug-in
   removes the download quarantine flag on first run.
-- Tested only on camera scans of 35 mm film from one setup; other formats and holders need
-  sample scans.
+- The film detector was tested only on camera scans of 35 mm film from one setup; other formats and
+  holders need sample scans.
+- `docs/images/settings.png` still shows the settings dialog of the original version.
 - No update check; no localisation (English only).
 - Perspective correction is impossible with Lightroom's crop model.

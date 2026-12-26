@@ -1,5 +1,10 @@
 # Beta testing AutoCrop
 
+> **This guide belongs to the [original project](https://github.com/agiagoulas/film-scan-autocrop-lightroom)**
+> and is about its film mode on macOS. Test the original version for it, not this fork, and send
+> feedback there. The parts that only exist in this fork (prints and scanner scans, reading scan files
+> directly) are described in the [README](README.md).
+
 AutoCrop crops camera-scanned 35 mm film frames in Lightroom Classic. It has been tested on one
 person's scans (about 30 frames, one camera and holder). **Scans from other setups are what is
 missing**, and that is what a beta tester can give.
@@ -9,16 +14,16 @@ missing**, and that is what a beta tester can give.
 - You digitise film with a **digital camera** (film holder, light table, copy stand), and
 - you use **Lightroom Classic on a Mac** (Apple silicon or Intel).
 
-Windows is not officially supported yet (an experimental, untested build exists; if you are on
-Windows and want to try it, say so in your report). Flatbed or film-scanner files that are already cropped have nothing
-to detect and are not useful here.
+The original version does not officially support Windows yet (an experimental, untested build exists;
+if you are on Windows and want to try it, say so in your report). Flatbed or film-scanner files that
+are already cropped are not useful here, because only this fork can crop them.
 
 ## What to do (about 20 minutes)
 
 1. Install the plug-in from the [latest release](https://github.com/agiagoulas/film-scan-autocrop-lightroom/releases)
-   as described in the [README](README.md#install). **Make a catalog backup first.** The plug-in only
-   changes crop settings, and *Restore crops from before the last run* puts the earlier crops back,
-   but a backup is cheap.
+   of the original project as described in the [README](README.md#install). **Make a catalog backup
+   first.** The plug-in only changes crop settings, and *Restore crops from before the last run* puts
+   the earlier crops back, but a backup is cheap.
 2. Select one roll (10–40 frames) and run **Library ▸ Plug-in Extras ▸ Auto-crop selected photos**.
 3. Look at the results in the grid or Develop. For each photo decide: good, slightly off, or wrong.
 4. Also try, if you can: a portrait frame, a very dark frame, a frame with the next picture visible
