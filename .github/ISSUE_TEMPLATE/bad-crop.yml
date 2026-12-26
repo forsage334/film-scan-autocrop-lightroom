@@ -6,18 +6,30 @@ body:
     attributes:
       value: |
         Thank you! Anything you attach here is public. Only attach scans you are happy to share.
+
+        For film photographed with a camera, please check first whether the original version crops the
+        scan wrongly too. If it does, report it to the original project.
   - type: input
     id: version
     attributes:
       label: Plug-in version
-      description: Lightroom ▸ File ▸ Plug-in Manager ▸ AutoCrop, for example 0.2.0.6
+      description: Lightroom ▸ File ▸ Plug-in Manager ▸ AutoCrop, for example 0.3.0.17
+    validations:
+      required: true
+  - type: dropdown
+    id: scantype
+    attributes:
+      label: Scan type in the settings
+      options:
+        - Prints and scanner scans (white around the picture)
+        - Film photographed with a camera (film rim visible)
     validations:
       required: true
   - type: input
     id: lightroom
     attributes:
       label: Lightroom Classic version and operating system
-      placeholder: "Lightroom Classic 14.1, macOS 15"
+      placeholder: "Lightroom Classic 15.0, Windows 11"
     validations:
       required: true
   - type: textarea
@@ -31,7 +43,7 @@ body:
     id: what
     attributes:
       label: What is wrong?
-      description: For example "the right side is cut off", "the film rim is still visible on the left", "the whole film strip is cropped".
+      description: For example "the right side is cut off", "there is still white on the left", "the whole film strip is cropped".
     validations:
       required: true
   - type: textarea
@@ -44,4 +56,4 @@ body:
     id: files
     attributes:
       label: Scan
-      description: Drag in a JPEG export (about 2000 px, crop reset) if you can share it, and say whether it may be kept as test material.
+      description: If you can share it, for prints the scan file itself, for film a JPEG export (about 2000 px, crop reset). Say whether it may be kept as test material.

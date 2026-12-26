@@ -16,14 +16,14 @@ body:
   - type: input
     id: system
     attributes:
-      label: Lightroom Classic and macOS version
+      label: Lightroom Classic version and operating system
     validations:
       required: true
   - type: textarea
     id: setup
     attributes:
       label: Your setup
-      description: Camera, lens, film holder or carrier, light source, film type
+      description: Scanner, or camera, lens, film holder and light source; kind of prints or film type
     validations:
       required: true
   - type: input
@@ -37,7 +37,7 @@ body:
     id: notes
     attributes:
       label: What went wrong or felt odd?
-      description: Wrong crops (cut-off sides, film rim left, whole strip cropped), install problems, speed, anything unclear.
+      description: Wrong crops (cut-off sides, white or film rim left, whole strip cropped), install problems, speed, anything unclear.
   - type: textarea
     id: files
     attributes:

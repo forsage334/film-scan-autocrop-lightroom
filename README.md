@@ -13,11 +13,12 @@ It works with two kinds of scans:
 
 > **This is a fork** of [AutoCrop by Alexander Giagoulas](https://github.com/agiagoulas/film-scan-autocrop-lightroom),
 > which crops film photographed with a camera, on macOS. New here: prints and scanner scans, and
-> Windows. The film detection is unchanged. Please do not report problems with the new parts to
-> the original project.
+> Windows. The film detection is unchanged. Please report problems with the new parts
+> [here](../../issues), not to the original project.
 >
-> **Beta.** Version 0.3.0.16 has been tested with simulated scans and a simulated Lightroom, but it
-> has not been confirmed in Lightroom itself yet. Try it on a few photos first.
+> **Beta.** Cropping prints has been tried in Lightroom Classic 15.0 on Windows with a few photos.
+> Everything else (film scans in this fork, macOS, other Lightroom versions) has only been tested with
+> simulated scans and a simulated Lightroom. Try it on a few photos first.
 
 ## Examples
 
@@ -218,11 +219,10 @@ photographed with a camera*.
 **"Stopped while …"** The message names the step that failed and shows the error text. Crops that
 were reset for the previews are put back.
 
-**"bad argument #2 to 'format' (number expected, got string)".** The original version 0.2.0.15
-stopped with this error on Windows. It comes from inside Lightroom, not from the plug-in's own
-code. Which call causes it is not known; the main suspect is the step that makes the previews.
-JPEG, TIFF and PNG scans of prints no longer need previews, and film scans use the file itself if
-the previews fail. If you still see the error, the message now says in which step.
+**"bad argument #2 to 'format' (number expected, got string)".** Versions up to 0.3.0.16, the original
+ones included, stop with this error in every catalog that does not have the keyword *AutoCrop: check*
+yet. Install version 0.3.0.17 or later. With an older version, switch off *Tag uncertain crops* in the
+settings.
 
 **"The detection engine is missing."** The plug-in folder has no `bin` folder, or an antivirus
 program removed the program in it. Install the plug-in from the finished zip file.
@@ -236,9 +236,8 @@ another program is touching the file. Check the permissions of the photo's folde
 works. AutoCrop only changes a photo when needed (a photo without a crop is changed once).
 
 **A crop is wrong.** Photos with a wrong crop are usually tagged *AutoCrop: check*. You can fix any
-crop with the Crop tool, or press *Reset crop* and crop by hand. If the original version crops the
-same *film* scan wrongly too, the original project is interested in it:
-[CONTRIBUTING.md](CONTRIBUTING.md) says what to send.
+crop with the Crop tool, or press *Reset crop* and crop by hand. [CONTRIBUTING.md](CONTRIBUTING.md)
+says where to report it and what to send.
 
 **A thin white line or a line of film rim is still visible.** Raise *Trim inward* in the settings.
 Prints and film frames are rarely perfectly rectangular, and one rotated rectangle cannot follow
@@ -265,8 +264,8 @@ Be aware of these before you run it on a big batch:
 
 **Prints and scanner scans**
 
-- Tested on simulated scans only: 967 of 980 were cropped correctly, and most of the others kept a
-  thin sliver of white. Real scans may do worse.
+- Measured on simulated scans: 967 of 980 were cropped correctly, and most of the others kept a thin
+  sliver of white. Only a few real scans have been tried so far, and real scans may do worse.
 - **One picture per scan.** With several prints on one scan the crop goes round all of them.
 - **Only white or light grey is removed.** A black background (open scanner lid) or a black scanner
   edge counts as part of the picture, and such a scan is left as it is.

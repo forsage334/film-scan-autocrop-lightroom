@@ -58,7 +58,7 @@ The `AutoCrop.lrplugin` folder is then complete and can be added in the Plug-in 
 contains its own C runtime (`engine/.cargo/config.toml`), so nothing else has to be installed.
 
 **The Windows engine from Linux** (needs the target `x86_64-pc-windows-gnu` from `rustup` and the
-package `gcc-mingw-w64-x86-64`). This is how the tested build of 0.3.0.16 was made:
+package `gcc-mingw-w64-x86-64`), handy for test builds:
 
 ```bash
 cd engine
@@ -105,12 +105,16 @@ added or removed (reload does not notice new files).
 4. The engine analyses each image on its own and returns the picture as a rotated rectangle (centre,
    size, tilt, confidence) in normalised coordinates of that image. For a print without a white edge
    it returns `clean`, and the photo is left alone.
-5. `CropMath` converts that to Lightroom's crop settings; one `withWriteAccessDo` applies all. A
-   preview shows the photo as it is rotated in Lightroom. The pixels of the file are already in the
-   unrotated frame that crops are stored in, so results from files are converted as if the photo
-   were not rotated (`fromFile`).
+5. `CropMath` converts that to Lightroom's crop settings. A preview shows the photo as it is rotated
+   in Lightroom. The pixels of the file are already in the unrotated frame that crops are stored in,
+   so results from files are converted as if the photo were not rotated (`fromFile`).
 6. Low-confidence photos (below 0.5) and photos without a usable frame (below 0.35, not cropped)
-   get the keyword `AutoCrop: check`; the dialog lists them.
+   are to get the keyword `AutoCrop: check`, photos that are fine now are to lose it. The photos
+   themselves are asked whether they have it (`keywordOn`). Only if one still needs it is the keyword
+   looked up or created, in a write block of its own (`getKeyword`; the pitfalls below say why).
+7. One `withWriteAccessDo` writes all crops and keyword changes, so they are one undo step. If it fails
+   with the keyword changes in it, the crops are written without them. The dialog lists the photos
+   that are worth a look.
 
 Safety: videos are filtered out; with no selection (`getTargetPhotos` then returns the whole
 filmstrip) the user is asked first; catalog writes use a 30 s timeout. A failure stays as small as
@@ -248,12 +252,16 @@ a black mask, dark exposures and lifted blacks.
 - `LrTasks.execute` runs the engine through a shell: paths are single-quoted (see `Engine.lua`).
   On Windows paths get double quotes and the whole command is wrapped in one more pair of quotes
   (`cmd /c` strips the outer pair); see `Engine.lua` and *Windows* below.
+- **A new keyword cannot be used in the write block that creates it.** The SDK reference allows
+  `addKeyword` and `setAttributes` there, but asking the keyword for something, such as `getPhotos()`,
+  fails. The error rolls the block back, the keyword included, so the next run fails in the same place.
+  Up to 0.3.0.16 this stopped every run in catalogs without the keyword `AutoCrop: check`, with
+  `bad argument #2 to 'format' (number expected, got string)` ([#1](../../issues/1)). Create objects in
+  a write block of their own and use them after it. A catalog that already has the keyword hides the
+  mistake: **test with a new catalog**.
 - **An error message without file and line comes from inside a Lightroom call.** Errors in the
   plug-in's own code start with something like `AutoCropMenu.lua:123:`, errors from Adobe's compiled
-  modules do not. Version 0.2.0.15 stopped on Windows with `bad argument #2 to 'format' (number
-  expected, got string)`. The plug-in's own `string.format` calls were checked and cannot cause it.
-  The call that does has not been identified; the preview export is the main suspect. Since 0.3.0.16
-  the message names the step, and `AutoCrop.log` lists the steps.
+  modules do not. The message names the step, and `AutoCrop.log` lists the steps.
 - Lua's `%c` pattern and the decimal separator of `string.format` follow the system's locale. `json.lua`
   therefore names control characters by number and always writes a decimal point.
 - Lightroom has no API for shortcuts or context-menu entries. The macOS shortcut script uses the
@@ -277,6 +285,7 @@ Before a public release (beta or 1.0):
 - [ ] CI green (`.github/workflows/release.yml`; the Lua 5.1 syntax check must pass)
 - [ ] Installed from the zip on a clean Mac / macOS user account; engine starts without a Gatekeeper dialog
 - [ ] Installed from the zip on Windows; a batch runs without an error dialog
+- [ ] A run in a new catalog, with *Tag uncertain crops* on and at least one uncertain photo
 - [ ] Prints: a JPEG, a 16-bit TIFF, a file only Lightroom can read, a scan without a white edge, a scan
       rotated in Lightroom, a file name with non-English letters
 - [ ] The release notes say what was tested on which system
@@ -293,10 +302,11 @@ Before a public release (beta or 1.0):
    check-release` only checks). Pushing the tag is what starts the release build:
    `.github/workflows/release.yml` builds the engines for macOS and Windows and attaches
    `AutoCrop.lrplugin.zip` and `SHA256SUMS.txt` to the GitHub release. Without `make`, for example on
-   Windows: `git tag -a v0.3.0.16 -m "AutoCrop 0.3.0.16"` and `git push origin v0.3.0.16`.
+   Windows: `git tag -a v0.3.0.17 -m "AutoCrop 0.3.0.17"` and `git push origin v0.3.0.17`.
    The same workflow runs for a push to `main` and can be started by hand on the *Actions* tab; the
    finished zip is then under *Artifacts* on the page of the run. If the macOS job ends with *The job
-   was not acquired by Runner*, GitHub had no machine free: choose *Re-run failed jobs*.
+   was not acquired by Runner*, GitHub had no machine free: choose *Re-run failed jobs*. That is why the
+   job uses an Intel machine; it builds both halves of the universal engine.
 3. The macOS binary is ad-hoc signed only. Without an Apple Developer ID and notarisation, users
    who download the zip may hit Gatekeeper; the plug-in tries to remove the quarantine flag on
    first run and the README documents the manual command.
@@ -308,7 +318,7 @@ used, and they are not in the repository. Public sets were checked: the BlueNeg 
 (Hugging Face) are already cropped to the frame and useless for this. More scans, especially from
 other holders and film types, would help most.
 
-Prints: no real scans so far, only simulated ones (see *Print detector*).
+Prints: only simulated scans (see *Print detector*). Real ones are needed.
 
 ## Windows
 
@@ -320,22 +330,26 @@ What exists:
 - `Engine.lua` runs `bin\win\autocrop.exe` with Windows quoting (see pitfalls above).
 - The quarantine/`chmod` step is macOS-only and skipped on Windows.
 
-What was tested for 0.3.0.16: CI runs the engine's own tests on Windows. The engine built there and a
-MinGW build were then run under Wine, with identical results, started by the plug-in's own Lua code
-through `cmd /c` against a simulated Lightroom SDK. That covered paths with spaces, `&`, `%` and
-non-English letters, 16-bit TIFF, rotated and already cropped photos, a missing engine, a damaged
-file, cancelling, and Lightroom calls that fail.
+What was tested in Lightroom Classic 15.0 on Windows: 0.3.0.16 cropped prints, one photo and several
+at once, with *Tag uncertain crops* switched off. With it switched on it stopped with the `format`
+error described under pitfalls, like the original 0.2.0.15.
 
-What is open: a run in Lightroom on Windows. The original 0.2.0.15 starts there but stopped with the
-`format` error described under pitfalls. Also open are SmartScreen or antivirus warnings for the
-unsigned exe. When it is confirmed, update the notes in the README (*Beta* at the top, *Limits*).
+What was tested outside Lightroom: CI runs the engine's own tests on Windows. The engine built there
+and a MinGW build were then run under Wine, with identical results, started by the plug-in's own Lua
+code through `cmd /c` against a simulated Lightroom SDK. That covered paths with spaces, `&`, `%` and
+non-English letters, 16-bit TIFF, rotated and already cropped photos, a missing engine, a damaged
+file, cancelling, Lightroom calls that fail, and the keyword in new and existing catalogs.
+
+What is open in Lightroom on Windows: tagging since 0.3.0.17, film scans, big batches, and SmartScreen
+or antivirus warnings for the unsigned exe. When it is confirmed, update the notes in the README
+(*Beta* at the top, *Limits*).
 
 ## Known gaps / ideas
 
-- 0.3.0.16 has not been confirmed in Lightroom itself, neither on Windows nor on macOS (see
-  *Windows* above).
-- The print detector has not seen real scans yet. It handles one picture per scan, and only white or
-  light grey around it.
+- In Lightroom itself only prints have been tried, on Windows (see above). Nothing in this fork has been
+  tried on macOS yet.
+- The print detector was tuned on simulated scans and has seen only a few real ones. It handles one
+  picture per scan, and only white or light grey around it.
 - No notarised macOS binary (no Apple Developer ID): the engine is ad-hoc signed, and the plug-in
   removes the download quarantine flag on first run.
 - The film detector was tested only on camera scans of 35 mm film from one setup; other formats and

@@ -5,6 +5,23 @@ Plug-in Manager. It is raised with every change. Versions up to 0.2.0.15 are tho
 [original project](https://github.com/agiagoulas/film-scan-autocrop-lightroom); from 0.3.0.16 on they
 belong to this fork.
 
+## 0.3.0.17
+
+- **Fixed: every run stopped with *bad argument #2 to 'format' (number expected, got string)*** in
+  catalogs that do not have the keyword *AutoCrop: check* yet ([#1](../../issues/1)). The plug-in
+  created the keyword and asked it for its photos in the same step, but a new keyword cannot be used
+  before Lightroom has saved it. Lightroom then took back the whole step, the crops and the keyword, and
+  the next run failed in the same place. All earlier versions do this, the original 0.2.0.15 included.
+- **The keyword can no longer get in the way of the crops.** If there is a problem with it, the photos are
+  cropped all the same and the result dialog says so.
+- The keyword is only created when there is a photo to tag. If you have moved it below another
+  keyword, photos that are fine now lose it there too.
+- Tried in Lightroom itself for the first time: with *Tag uncertain crops* switched off, 0.3.0.16
+  crops prints in Lightroom Classic 15.0 on Windows.
+- Releases are built on an Intel Mac, because GitHub often had no other one free. The macOS engine is
+  still made for both kinds of Mac.
+- Docs and issue forms: problems with this fork can now be reported in its own issue tracker.
+
 ## 0.3.0.16
 
 First version of this fork. Tested with simulated scans and a simulated Lightroom, not yet confirmed
@@ -19,11 +36,11 @@ in Lightroom itself.
   settings; its detection is unchanged.
 - **Print scans are read directly.** JPEG, TIFF and PNG files no longer go through a Lightroom
   export, and existing crops are not reset first. Other formats still use previews.
-- **A failing Lightroom call no longer ends the run.** On Windows 0.2.0.15 stopped with *bad argument
-  #2 to 'format' (number expected, got string)*, an error from inside Lightroom whose cause is not
-  confirmed. If Lightroom cannot render previews, the files themselves are now used where
-  possible; problems with the log, the progress bar or the keyword are ignored; a refused crop is
-  listed for that photo only. An unexpected error now says what the plug-in was doing.
+- **Most failing Lightroom calls no longer end the run.** If Lightroom cannot render previews, the files
+  themselves are now used where possible; problems with the log or the progress bar are ignored; a
+  refused crop is listed for that photo only. An unexpected error now says what the plug-in was doing.
+  (Meant to get past *bad argument #2 to 'format' (number expected, got string)*, but it did not:
+  see 0.3.0.17.)
 - A missing detection engine is reported before the run starts.
 - Engine: errors are passed on to the message; 16-bit scans of a full page at 1200 dpi can be read;
   numbers are written with a decimal point on systems that use a comma; file names with non-English

@@ -12,7 +12,10 @@ Where to report it depends on the scan type:
   [issue there](https://github.com/agiagoulas/film-scan-autocrop-lightroom/issues) with the *Bad crop*
   template. For a whole roll see [BETA.md](BETA.md).
 - **Prints and scanner scans:** these exist only in this fork, so please do not report them to the
-  original project. This fork has no issue tracker; send a pull request if you have a fix.
+  original project. Open an [issue here](../../issues) with the *Bad crop* template.
+
+Errors and other problems with this fork go into an [issue here](../../issues) as well, with the *Bug
+or idea* template.
 
 What helps to find the cause:
 
