@@ -27,7 +27,7 @@ in Lightroom itself.
 - A missing detection engine is reported before the run starts.
 - Engine: errors are passed on to the message; 16-bit scans of a full page at 1200 dpi can be read;
   numbers are written with a decimal point on systems that use a comma; file names with non-English
-  letters are safe.
+  letters are safe. The Windows engine does not need the Visual C++ runtime.
 - Docs: README, developer notes and the other guides cover both scan types and Windows; the log
   folder on Windows is corrected.
 

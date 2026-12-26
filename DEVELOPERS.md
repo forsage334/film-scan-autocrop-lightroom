@@ -54,7 +54,8 @@ New-Item -ItemType Directory -Force ..\AutoCrop.lrplugin\bin\win
 Copy-Item target\release\autocrop.exe ..\AutoCrop.lrplugin\bin\win\
 ```
 
-The `AutoCrop.lrplugin` folder is then complete and can be added in the Plug-in Manager.
+The `AutoCrop.lrplugin` folder is then complete and can be added in the Plug-in Manager. The engine
+contains its own C runtime (`engine/.cargo/config.toml`), so nothing else has to be installed.
 
 **The Windows engine from Linux** (needs the target `x86_64-pc-windows-gnu` from `rustup` and the
 package `gcc-mingw-w64-x86-64`). This is how the tested build of 0.3.0.16 was made:
@@ -291,11 +292,11 @@ Before a public release (beta or 1.0):
    `v<VERSION>` (the version is read from `Info.lua`, so tag and plug-in always agree; `make
    check-release` only checks). Pushing the tag is what starts the release build:
    `.github/workflows/release.yml` builds the engines for macOS and Windows and attaches
-   `AutoCrop.lrplugin.zip` and `SHA256SUMS.txt` to the GitHub release. (The release step itself has
-   not run in this fork yet; check the first tagged run.) Without `make`, for example on Windows:
-   `git tag -a v0.3.0.16 -m "AutoCrop 0.3.0.16"` and `git push origin v0.3.0.16`.
-   In a fork GitHub Actions has to be switched on once, on the *Actions* tab. The same workflow also
-   runs for every push to `main`; the finished zip is then under *Artifacts* on the page of the run.
+   `AutoCrop.lrplugin.zip` and `SHA256SUMS.txt` to the GitHub release. Without `make`, for example on
+   Windows: `git tag -a v0.3.0.16 -m "AutoCrop 0.3.0.16"` and `git push origin v0.3.0.16`.
+   The same workflow runs for a push to `main` and can be started by hand on the *Actions* tab; the
+   finished zip is then under *Artifacts* on the page of the run. If the macOS job ends with *The job
+   was not acquired by Runner*, GitHub had no machine free: choose *Re-run failed jobs*.
 3. The macOS binary is ad-hoc signed only. Without an Apple Developer ID and notarisation, users
    who download the zip may hit Gatekeeper; the plug-in tries to remove the quarantine flag on
    first run and the README documents the manual command.
@@ -319,10 +320,11 @@ What exists:
 - `Engine.lua` runs `bin\win\autocrop.exe` with Windows quoting (see pitfalls above).
 - The quarantine/`chmod` step is macOS-only and skipped on Windows.
 
-What was tested for 0.3.0.16: the Windows engine (built with MinGW) under Wine, started by the
-plug-in's own Lua code through `cmd /c`, against a simulated Lightroom SDK. That covered paths with
-spaces, `&`, `%` and non-English letters, 16-bit TIFF, rotated and already cropped photos, a missing
-engine, a damaged file, cancelling, and Lightroom calls that fail.
+What was tested for 0.3.0.16: CI runs the engine's own tests on Windows. The engine built there and a
+MinGW build were then run under Wine, with identical results, started by the plug-in's own Lua code
+through `cmd /c` against a simulated Lightroom SDK. That covered paths with spaces, `&`, `%` and
+non-English letters, 16-bit TIFF, rotated and already cropped photos, a missing engine, a damaged
+file, cancelling, and Lightroom calls that fail.
 
 What is open: a run in Lightroom on Windows. The original 0.2.0.15 starts there but stopped with the
 `format` error described under pitfalls. Also open are SmartScreen or antivirus warnings for the

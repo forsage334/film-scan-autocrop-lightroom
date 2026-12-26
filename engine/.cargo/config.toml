@@ -1,0 +1,4 @@
+# The Windows engine brings its own C runtime, so that it also starts on PCs without the Microsoft
+# Visual C++ runtime (VCRUNTIME140.dll).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

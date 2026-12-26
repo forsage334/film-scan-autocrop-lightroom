@@ -70,10 +70,9 @@ stored as ordinary crop settings.*
 
 ## Install
 
-1. Download `AutoCrop.lrplugin.zip` from the [Releases](../../releases) page of this repository
-   and unzip it. If there is no release yet, [build the plug-in yourself](DEVELOPERS.md#build-and-test).
-   Downloading the source code is not enough, because the detection engine is not in it, and the
-   releases of the original project do not have the print mode.
+1. Download `AutoCrop.lrplugin.zip` from the [latest release](../../releases/latest) of this
+   repository and unzip it. Do not take the *Source code* files listed next to it: the detection
+   engine is not in them. The releases of the original project do not have the print mode.
 2. Move the `AutoCrop.lrplugin` folder somewhere permanent (Lightroom reads it from there every
    time it starts, so do not leave it in Downloads).
 3. In Lightroom Classic: **File ▸ Plug-in Manager… ▸ Add**, choose the `AutoCrop.lrplugin` folder.
