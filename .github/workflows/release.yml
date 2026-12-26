@@ -37,7 +37,8 @@ jobs:
       - run: luacheck AutoCrop.lrplugin
 
   engine-mac:
-    runs-on: macos-latest
+    # Builds both architectures. macos-latest (ARM) often waited for a free machine and was cancelled.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
