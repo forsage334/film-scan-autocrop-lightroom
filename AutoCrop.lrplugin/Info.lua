@@ -19,5 +19,5 @@ return {
     { title = "AutoCrop: restore crops from before the last run", file = "RestoreMenu.lua" },
   },
 
-  VERSION = { major = 0, minor = 3, revision = 0, build = 16 },
+  VERSION = { major = 0, minor = 3, revision = 0, build = 17 },
 }

@@ -73,6 +73,32 @@ local function fileName(photo)
   return ok and name or "?"
 end
 
+-- The photo's own keyword with this name, nil if it has none. The photo is asked, not the
+-- keyword: a keyword that has just been created cannot be asked for its photos.
+local function keywordOn(photo, name)
+  local ok, found = LrTasks.pcall(function()
+    -- quick look at the names first, because most photos do not have the keyword
+    local names = photo:getFormattedMetadata("keywordTags") or ""
+    if not names:find(name, 1, true) then return nil end
+    for _, keyword in ipairs(photo:getRawMetadata("keywords") or {}) do
+      if keyword:getName() == name then return keyword end
+    end
+    return nil
+  end)
+  return ok and found or nil
+end
+
+-- Finds or creates a keyword. Lightroom does not let a plug-in use a keyword inside the write
+-- block that creates it, so this has a block of its own. Returns nil, message if it fails.
+local function getKeyword(catalog, name)
+  local keyword
+  local ok, err = LrTasks.pcall(write, catalog, "AutoCrop: keyword", function()
+    keyword = catalog:createKeyword(name, {}, false, nil, true)
+  end)
+  if ok and keyword then return keyword end
+  return nil, ok and "Lightroom did not return the keyword" or tostring(err)
+end
+
 -- Path of the photo's own file if the engine can read it, otherwise nil.
 local function readableFile(photo)
   local path = Orientation.try(photo, "path")
@@ -360,96 +386,122 @@ local function run(context, state)
     return
   end
 
-  -- 3. Apply crops in one undoable step.
-  -- flagged: cropped but uncertain. noFrame: analysed, but nothing usable found (keeps its crop).
-  -- clean: a print scan without any white edge. unreadable: could not be rendered or analysed.
-  -- mirrored: not supported. refused: Lightroom did not accept the crop.
-  local applied, flagged, noFrame, clean, unreadable, refused = 0, {}, {}, {}, {}, {}
-  local toRestore, mirrored, appliedPhotos = {}, {}, {}
+  -- 3. Decide what happens to each photo. Nothing is written yet.
+  -- noFrame: analysed, but nothing usable found (keeps its crop). clean: a print scan without any
+  -- white edge. unreadable: could not be rendered or analysed. mirrored: not supported.
+  step("working out the crops")
+  local crops, noFrame, clean, unreadable, mirrored = {}, {}, {}, {}, {}
   local isFailed = {}
   for _, p in ipairs(failed) do isFailed[p.localIdentifier] = true end
-
-  step("applying the crops")
-  write(catalog, "AutoCrop", function()
-    local flagKeyword, alreadyFlagged = nil, {}
-    if settings.flagLowConfidence then
-      local ok, keyword = LrTasks.pcall(function()
-        return catalog:createKeyword(FLAG_KEYWORD, {}, false, nil, true)
-      end)
-      if ok and keyword then
-        flagKeyword = keyword
-        for _, p in ipairs(flagKeyword:getPhotos()) do alreadyFlagged[p.localIdentifier] = true end
+  for _, photo in ipairs(photos) do
+    local id = tostring(photo.localIdentifier)
+    local r = results[id]
+    if isFailed[photo.localIdentifier] or not (r and r.ok) then
+      log(fileName(photo) .. " could not be analysed: " .. tostring(r and r.error or problem))
+      unreadable[#unreadable + 1] = photo
+    elseif r.clean then
+      log(fileName(photo) .. " has no white edge: crop left as it was")
+      clean[#clean + 1] = photo
+    elseif r.confidence < MIN_CONFIDENCE then
+      log(string.format("%s no usable frame (conf=%.2f): crop left as it was", fileName(photo), r.confidence))
+      noFrame[#noFrame + 1] = photo
+    else
+      local orientation, orientationInfo = Orientation.resolve(photo)
+      if orientation == "unsupported" then
+        log(fileName(photo) .. " is mirrored: skipped [" .. orientationInfo .. "]")
+        mirrored[#mirrored + 1] = photo
       else
-        log("keyword not available: " .. tostring(keyword))
+        -- Crops are stored in the unrotated frame of the file. A preview shows the photo as
+        -- it is rotated in Lightroom, the file itself is already in that frame.
+        if fromFile[id] then orientation = "AB" end
+        local dev = CropMath.toDevelopSettings(r, orientation)
+        log(string.format("%s source=%s orientation=%s [%s] engine cx=%.3f cy=%.3f w=%.3f h=%.3f angle=%.2f conf=%.2f -> L=%.3f T=%.3f R=%.3f B=%.3f A=%.2f",
+          fileName(photo), fromFile[id] and "file" or "preview", orientation, orientationInfo,
+          r.cx, r.cy, r.w, r.h, r.angle, r.confidence,
+          dev.CropLeft, dev.CropTop, dev.CropRight, dev.CropBottom, dev.CropAngle))
+        crops[#crops + 1] = { photo = photo, settings = dev, uncertain = r.confidence < 0.5 }
       end
     end
-    local function tag(photo)
-      if flagKeyword and not alreadyFlagged[photo.localIdentifier] then photo:addKeyword(flagKeyword) end
+  end
+
+  -- 4. The keyword for photos worth a look: some photos need it, some no longer do.
+  local toTag, toUntag = {}, {}       -- photo id -> true / the photo's keyword to take off
+  local keyword, tagProblem
+  if settings.flagLowConfidence then
+    step("getting the keyword")
+    local function want(photo, tagged)
+      local present = keywordOn(photo, FLAG_KEYWORD)
+      if tagged and not present then toTag[photo.localIdentifier] = true end
+      if present and not tagged then toUntag[photo.localIdentifier] = present end
     end
-    local function untag(photo)
-      if flagKeyword and alreadyFlagged[photo.localIdentifier] then photo:removeKeyword(flagKeyword) end
+    for _, c in ipairs(crops) do want(c.photo, c.uncertain) end
+    for _, p in ipairs(noFrame) do want(p, true) end
+    for _, p in ipairs(clean) do want(p, false) end
+    if next(toTag) ~= nil then
+      keyword, tagProblem = getKeyword(catalog, FLAG_KEYWORD)
+      if tagProblem then log("keyword not available: " .. tagProblem) end
     end
-    for _, photo in ipairs(photos) do
-      local id = tostring(photo.localIdentifier)
-      local r = results[id]
-      if isFailed[photo.localIdentifier] or not (r and r.ok) then
-        log(fileName(photo) .. " could not be analysed: " .. tostring(r and r.error or problem))
-        unreadable[#unreadable + 1] = photo
-        toRestore[#toRestore + 1] = photo
-      elseif r.clean then
-        log(fileName(photo) .. " has no white edge: crop left as it was")
-        clean[#clean + 1] = photo
-        toRestore[#toRestore + 1] = photo
-        untag(photo)
-      elseif r.confidence < MIN_CONFIDENCE then
-        log(string.format("%s no usable frame (conf=%.2f): crop left as it was", fileName(photo), r.confidence))
-        noFrame[#noFrame + 1] = photo
-        toRestore[#toRestore + 1] = photo
-        tag(photo)
-      else
-        local orientation, orientationInfo = Orientation.resolve(photo)
-        if orientation == "unsupported" then
-          log(fileName(photo) .. " is mirrored: skipped [" .. orientationInfo .. "]")
-          mirrored[#mirrored + 1] = photo
-          toRestore[#toRestore + 1] = photo
+  end
+
+  -- 5. Write everything in one undoable step.
+  -- flagged: cropped but uncertain. refused: Lightroom did not accept the crop.
+  local applied, flagged, refused
+  local function retag(photo)
+    local id = photo.localIdentifier
+    local ok, err = LrTasks.pcall(function()
+      if toTag[id] and keyword then photo:addKeyword(keyword) end
+      if toUntag[id] then photo:removeKeyword(toUntag[id]) end
+    end)
+    if not ok then
+      tagProblem = tostring(err)
+      log(fileName(photo) .. " keyword not changed: " .. tagProblem)
+    end
+  end
+  local function writeAll(withTags)
+    applied, flagged, refused = {}, {}, {}
+    write(catalog, "AutoCrop", function()
+      for _, c in ipairs(crops) do
+        local ok, err = LrTasks.pcall(function() c.photo:applyDevelopSettings(c.settings) end)
+        if ok then
+          applied[#applied + 1] = c.photo
+          if c.uncertain then flagged[#flagged + 1] = c.photo end
+          if withTags then retag(c.photo) end
         else
-          -- Crops are stored in the unrotated frame of the file. A preview shows the photo as
-          -- it is rotated in Lightroom, the file itself is already in that frame.
-          if fromFile[id] then orientation = "AB" end
-          local dev = CropMath.toDevelopSettings(r, orientation)
-          log(string.format("%s source=%s orientation=%s [%s] engine cx=%.3f cy=%.3f w=%.3f h=%.3f angle=%.2f conf=%.2f -> L=%.3f T=%.3f R=%.3f B=%.3f A=%.2f",
-            fileName(photo), fromFile[id] and "file" or "preview", orientation, orientationInfo,
-            r.cx, r.cy, r.w, r.h, r.angle, r.confidence,
-            dev.CropLeft, dev.CropTop, dev.CropRight, dev.CropBottom, dev.CropAngle))
-          local ok, err = LrTasks.pcall(function() photo:applyDevelopSettings(dev) end)
-          if ok then
-            applied = applied + 1
-            appliedPhotos[#appliedPhotos + 1] = photo
-            if r.confidence < 0.5 then
-              flagged[#flagged + 1] = photo
-              tag(photo)
-            else
-              untag(photo)
-            end
-          else
-            problem = tostring(err)
-            log(fileName(photo) .. " crop refused: " .. problem)
-            refused[#refused + 1] = photo
-            toRestore[#toRestore + 1] = photo
-          end
+          problem = tostring(err)
+          log(fileName(c.photo) .. " crop refused: " .. problem)
+          refused[#refused + 1] = c.photo
         end
       end
+      if withTags then
+        for _, p in ipairs(noFrame) do retag(p) end
+        for _, p in ipairs(clean) do retag(p) end
+      end
+      -- photos that are not cropped get back the crop that was taken off for the previews
+      for _, list in ipairs({ noFrame, clean, unreadable, mirrored, refused }) do
+        for _, p in ipairs(list) do
+          if wasReset[p.localIdentifier] then p:applyDevelopSettings(original[p.localIdentifier]) end
+        end
+      end
+    end)
+  end
+  step("applying the crops")
+  if keyword or next(toUntag) ~= nil then
+    -- The keyword is an extra. If it is in the way, the crops are written without it.
+    local ok, err = LrTasks.pcall(writeAll, true)
+    if not ok then
+      tagProblem = tostring(err)
+      log("could not write the crops together with the keyword: " .. tagProblem)
+      writeAll(false)
     end
-    for _, p in ipairs(toRestore) do
-      if wasReset[p.localIdentifier] then p:applyDevelopSettings(original[p.localIdentifier]) end
-    end
-  end)
+  else
+    writeAll(false)
+  end
   state.restore = nil   -- the crops are final from here on
 
   -- remember what the photos looked like before, so the run can be taken back
   step("remembering the earlier crops")
   local items = {}
-  for _, p in ipairs(appliedPhotos) do
+  for _, p in ipairs(applied) do
     local uuid = Orientation.try(p, "uuid")
     if uuid then items[#items + 1] = { uuid = uuid, crop = original[p.localIdentifier] } end
   end
@@ -478,9 +530,9 @@ local function run(context, state)
     return table.concat(out, "\n")
   end
 
-  local msg = string.format("Cropped %d of %d photos.", applied, total)
+  local msg = string.format("Cropped %d of %d photos.", #applied, total)
   local parts = {}
-  local tagged = settings.flagLowConfidence and (" (tagged “" .. FLAG_KEYWORD .. "”)") or ""
+  local tagged = settings.flagLowConfidence and not tagProblem and (" (tagged “" .. FLAG_KEYWORD .. "”)") or ""
   if #flagged > 0 then
     parts[#parts + 1] = string.format("Not sure about %d photo(s)%s:\n%s", #flagged, tagged, names(flagged))
   end
@@ -506,6 +558,9 @@ local function run(context, state)
   end
   if videos > 0 then
     parts[#parts + 1] = string.format("Left out %d video(s).", videos)
+  end
+  if tagProblem then
+    parts[#parts + 1] = "The keyword “" .. FLAG_KEYWORD .. "” could not be updated on every photo: " .. tagProblem
   end
   if not canRestore then
     parts[#parts + 1] = "“Restore crops from before the last run” is not available for this run. Edit > Undo works."
