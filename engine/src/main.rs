@@ -1,5 +1,6 @@
 use autocrop::{detect, overlay, Detection, Options};
 use clap::{Parser, Subcommand};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -74,6 +75,22 @@ fn main() {
     }
 }
 
+/// Images that take more memory than this are analysed one after the other.
+const BIG: u64 = 250 << 20;
+static ONE_BIG: Mutex<()> = Mutex::new(());
+
+/// Opens an image file. The format is taken from the content: scanner software is not always
+/// careful with names. The memory limit allows for 16-bit scans of a full page at 1200 dpi.
+fn open(path: &Path) -> Result<impl ImageDecoder, String> {
+    let mut reader = ImageReader::open(path)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| e.to_string())?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(3 << 30);
+    reader.limits(limits);
+    reader.into_decoder().map_err(|e| e.to_string())
+}
+
 /// Analyses one image. A failure (unreadable file, or a bug that panics) only affects
 /// this image: it becomes an error entry and the rest of the batch carries on.
 fn process(item: &Item, opts: &Options, debug: Option<&Path>) -> Entry {
@@ -83,9 +100,17 @@ fn process(item: &Item, opts: &Options, debug: Option<&Path>) -> Entry {
         error: Some(msg),
         detection: None,
     };
-    let img = match image::open(&item.path) {
+    // Very big scans are held in memory one at a time.
+    let mut _turn = None;
+    let opened = open(&item.path).and_then(|decoder| {
+        if decoder.total_bytes() > BIG {
+            _turn = Some(ONE_BIG.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+        DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())
+    });
+    let img = match opened {
         Ok(img) => img,
-        Err(e) => return fail(e.to_string()),
+        Err(e) => return fail(e),
     };
     match catch_unwind(AssertUnwindSafe(|| {
         let d = detect(&img, opts);

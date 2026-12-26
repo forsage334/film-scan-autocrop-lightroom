@@ -1,5 +1,5 @@
-//! Deterministic film-frame detector. Every image is analysed on its own;
-//! nothing is shared between images.
+//! Deterministic film-frame detector, and a separate detector for prints (`print.rs`). Every
+//! image is analysed on its own; nothing is shared between images.
 //!
 //! Coordinate convention: pixel coordinates with y pointing down, `angle` in
 //! degrees, positive = frame rotated clockwise as displayed. All output
@@ -8,9 +8,25 @@
 use image::{imageops::FilterType, DynamicImage, GenericImageView};
 use serde::{Deserialize, Serialize};
 
+mod print;
+
+/// What kind of scan to expect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Film photographed with a camera: picture inside a film rim.
+    #[default]
+    Film,
+    /// Flatbed or film-scanner scan: picture with nothing but white around it.
+    Print,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct Options {
+    pub mode: Mode,
+    /// Prints: also cut off the print's own white paper border.
+    pub paper_border: bool,
     /// Target aspect ratio (long side / short side, >= 1). Orientation is chosen automatically.
     pub aspect: Option<f32>,
     /// Fraction of frame size added on every side (negative trims inwards).
@@ -26,6 +42,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
+            mode: Mode::Film,
+            paper_border: true,
             aspect: None,
             margin: 0.0,
             max_angle: 5.0,
@@ -37,6 +55,10 @@ impl Default for Options {
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Detection {
+    /// How the image was analysed: `Film` or `Print`.
+    pub kind: Mode,
+    /// Prints: there is no white edge to remove, the scan is already cropped to the picture.
+    pub clean: bool,
     /// Frame centre, normalised.
     pub cx: f32,
     pub cy: f32,
@@ -831,8 +853,24 @@ fn best_angle(g: &Gray, max_deg: f32) -> f32 {
 }
 
 pub fn detect(img: &DynamicImage, opts: &Options) -> Detection {
-    let g = to_gray(img, opts.analysis_size);
-    detect_gray(&g, opts)
+    if opts.mode == Mode::Film {
+        return detect_gray(&to_gray(img, opts.analysis_size), opts);
+    }
+    let p = print::detect(img, opts.margin, opts.paper_border);
+    Detection {
+        kind: Mode::Print,
+        clean: p.clean,
+        cx: p.cx,
+        cy: p.cy,
+        w: p.w,
+        h: p.h,
+        angle: p.angle,
+        confidence: p.confidence,
+        found: p.found,
+        sprockets: false,
+        img_w: p.img_w,
+        img_h: p.img_h,
+    }
 }
 
 /// Sum of the robust step heights of the four sides near their expected
@@ -989,6 +1027,8 @@ fn detect_gray(g: &Gray, opts: &Options) -> Detection {
     let oy = h / 2.0 + sn * dx + cs * dy;
 
     Detection {
+        kind: Mode::Film,
+        clean: false,
         cx: ox / w,
         cy: oy / h,
         w: fw / w,
