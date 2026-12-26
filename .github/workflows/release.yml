@@ -37,7 +37,7 @@ jobs:
       - run: luacheck AutoCrop.lrplugin
 
   engine-mac:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
