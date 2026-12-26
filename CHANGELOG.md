@@ -16,8 +16,9 @@ belong to this fork.
   cropped all the same and the result dialog says so.
 - The keyword is only created when there is a photo to tag. If you have moved it below another
   keyword, photos that are fine now lose it there too.
-- Tried in Lightroom itself for the first time: with *Tag uncertain crops* switched off, 0.3.0.16
-  crops prints in Lightroom Classic 15.0 on Windows.
+- **Confirmed in Lightroom itself** (Lightroom Classic 15.0 on Windows, four real scans of prints, a
+  catalog without the keyword): the crops are stored exactly as sent, the keyword is created, set and
+  taken off again, and film mode gets its previews.
 - Releases are built on an Intel Mac, because GitHub often had no other one free. The macOS engine is
   still made for both kinds of Mac.
 - Docs and issue forms: problems with this fork can now be reported in its own issue tracker.

@@ -252,13 +252,17 @@ a black mask, dark exposures and lifted blacks.
 - `LrTasks.execute` runs the engine through a shell: paths are single-quoted (see `Engine.lua`).
   On Windows paths get double quotes and the whole command is wrapped in one more pair of quotes
   (`cmd /c` strips the outer pair); see `Engine.lua` and *Windows* below.
-- **A new keyword cannot be used in the write block that creates it.** The SDK reference allows
-  `addKeyword` and `setAttributes` there, but asking the keyword for something, such as `getPhotos()`,
-  fails. The error rolls the block back, the keyword included, so the next run fails in the same place.
-  Up to 0.3.0.16 this stopped every run in catalogs without the keyword `AutoCrop: check`, with
-  `bad argument #2 to 'format' (number expected, got string)` ([#1](../../issues/1)). Create objects in
-  a write block of their own and use them after it. A catalog that already has the keyword hides the
-  mistake: **test with a new catalog**.
+- **A new keyword cannot be used in the write block that creates it.** Adding it to a photo works
+  there, asking it for something does not. In Lightroom Classic 15.0
+  - `getPhotos()` fails with `bad argument #2 to 'format' (number expected, got string)`,
+  - `getName()` fails with `attempt to index a nil value`,
+  - `localIdentifier` fails with `Can't get keyword information after creating keyword inside the same
+    withWriteAccessDo function`.
+
+  The error rolls the block back, the keyword included, so the next run fails in the same place. The
+  first of the three stopped every run up to 0.3.0.16 in catalogs without the keyword
+  `AutoCrop: check` ([#1](../../issues/1)). Create objects in a write block of their own and use them
+  after it. A catalog that already has the keyword hides the mistake: **test with a new catalog**.
 - **An error message without file and line comes from inside a Lightroom call.** Errors in the
   plug-in's own code start with something like `AutoCropMenu.lua:123:`, errors from Adobe's compiled
   modules do not. The message names the step, and `AutoCrop.log` lists the steps.
@@ -330,9 +334,11 @@ What exists:
 - `Engine.lua` runs `bin\win\autocrop.exe` with Windows quoting (see pitfalls above).
 - The quarantine/`chmod` step is macOS-only and skipped on Windows.
 
-What was tested in Lightroom Classic 15.0 on Windows: 0.3.0.16 cropped prints, one photo and several
-at once, with *Tag uncertain crops* switched off. With it switched on it stopped with the `format`
-error described under pitfalls, like the original 0.2.0.15.
+What was tested in Lightroom Classic 15.0 on Windows, with 0.3.0.17, four real TIFF scans of prints and
+a catalog without the keyword: Lightroom stores the crops exactly as sent, the keyword is created, set
+and taken off again, the photos are found again for *Restore*, and film mode gets its previews. The
+print and the film detector, which work differently, put the edges of these scans within 0.6 % of the
+picture of each other.
 
 What was tested outside Lightroom: CI runs the engine's own tests on Windows. The engine built there
 and a MinGW build were then run under Wine, with identical results, started by the plug-in's own Lua
@@ -340,9 +346,9 @@ code through `cmd /c` against a simulated Lightroom SDK. That covered paths with
 non-English letters, 16-bit TIFF, rotated and already cropped photos, a missing engine, a damaged
 file, cancelling, Lightroom calls that fail, and the keyword in new and existing catalogs.
 
-What is open in Lightroom on Windows: tagging since 0.3.0.17, film scans, big batches, and SmartScreen
-or antivirus warnings for the unsigned exe. When it is confirmed, update the notes in the README
-(*Beta* at the top, *Limits*).
+What is open in Lightroom on Windows: film scans, big batches, and SmartScreen or antivirus warnings
+for the unsigned exe. When it is confirmed, update the notes in the README (*Beta* at the top,
+*Limits*).
 
 ## Known gaps / ideas
 

@@ -16,9 +16,9 @@ It works with two kinds of scans:
 > Windows. The film detection is unchanged. Please report problems with the new parts
 > [here](../../issues), not to the original project.
 >
-> **Beta.** Cropping prints has been tried in Lightroom Classic 15.0 on Windows with a few photos.
-> Everything else (film scans in this fork, macOS, other Lightroom versions) has only been tested with
-> simulated scans and a simulated Lightroom. Try it on a few photos first.
+> **Beta.** Tried in Lightroom Classic 15.0 on Windows with a few real scans of prints: cropping and
+> tagging work. Film scans in this fork, macOS and other Lightroom versions have only been tested with
+> a simulated Lightroom. Try it on a few photos first.
 
 ## Examples
 
