@@ -13,7 +13,7 @@ body:
     id: version
     attributes:
       label: Plug-in version
-      description: Lightroom ▸ File ▸ Plug-in Manager ▸ AutoCrop, for example 0.3.0.17
+      description: Lightroom ▸ File ▸ Plug-in Manager ▸ AutoCrop, for example 0.3.0.18
     validations:
       required: true
   - type: dropdown

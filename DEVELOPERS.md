@@ -22,6 +22,7 @@ AutoCrop.lrplugin/     the plug-in (what users install)
 engine/                Rust crate: detection library + command line
   src/lib.rs           options, result and the film detector
   src/print.rs         the print detector
+  src/edges.rs         exact edges of a print, measured in the full-size scan
   src/main.rs          command line: manifest in, JSON results out, several images at once
   tests/               synthetic tests: synthetic.rs (film), print.rs (prints)
 scripts/build.sh       builds the macOS engine, fills bin/, zips the plug-in
@@ -83,6 +84,14 @@ AUTOCROP_DEBUG=1 ...    # also prints the edge candidates of every search step
 
 That is the film detector, the engine's default. For prints use the options the plug-in sends:
 `{"mode": "print", "margin": -0.002, "paper_border": true}`.
+
+**Prints: `--report FILE`** writes what was measured on each print, under its id. This is the place to
+look when a crop is off, and it can be passed on: it contains numbers and colours, no paths and no
+picture. Per side it says how the side was found, how many pixels are cut, how wide the edge is, how
+far it bends, how much still looks white, the typical colours from outside to inside, and the course of
+the edge in 32 pieces relative to the crop. `CHECK` lines give the reason for a tag. Lengths marked as
+units are pixels of the small copy; one unit is 3 to 4 pixels of an 800 dpi scan. *Old line* is where the
+rules of 0.3.0.17 would have cut the same side.
 
 **Bump the version with every change.** `VERSION` in `AutoCrop.lrplugin/Info.lua` (the `build`
 number for ordinary changes) and a line in `CHANGELOG.md`. The number shows in the Plug-in
@@ -164,7 +173,8 @@ samples to check for regressions (a change that fixes one scan has broken others
 ## Print detector (engine/src/print.rs)
 
 Used with `"mode": "print"`. Same principles, but a separate detector: a print has no rim or
-sprocket holes, any proportions, and only white around it. It works at 1400 px, in colour:
+sprocket holes, any proportions, and only white around it. The sides are found in a copy of 1400 px, in
+colour (steps 1 to 7), and then measured in the scan itself (steps 8 and 9, `engine/src/edges.rs`):
 
 1. **White**: the light, colourless tones in a thin ring along the image border. There can be up to
    three candidates (a pale sky that reaches the border is one too); each is tried, and the one
@@ -178,21 +188,67 @@ sprocket holes, any proportions, and only white around it. It works at 1400 px, 
 5. **Evidence**: at least one side needs 60 % of its length on one line, or two sides need a thin
    wedge at the same tilt. Otherwise the scan counts as `clean`. In the simulated scans a real white
    edge had 85 % or more on its best side, and lines that were only picture content stayed below 35 %.
-6. **Paper border** (`paper_border`): a light, even band of one tone on at least three sides. If the
+6. **A second look** (`look_again`, `common_line`) at sides that seem open, have picture outside their
+   line or end deeper than 12 % of the scan. It looks for a line along which the colours change in the
+   same way for at least 75 % of the side, coming from an even, whitish band. This needs no known tone of
+   white, and such a line counts as evidence too. It is there because **the white is not the same everywhere**: next to a dark print, or in a
+   narrow gap, the lid was 0.83 bright in a scan where it had 0.91 to 0.96 elsewhere. The rays, which
+   follow one tone, then start in the "picture", and the side counts as open: nothing is cropped there and
+   nothing is tagged ([#2](../../issues/2)).
+7. **Paper border** (`paper_border`): a light, even band of one tone on at least three sides. If the
    fourth side cannot be seen, it gets the width of the others and the photo is tagged.
-7. **Settle**: the edge moves past blur and the shadow of the scanner (grey and much more even than a
-   picture), by at most 1.5 %.
-8. **Confidence** follows the worst side. White that fades into the picture instead of ending at an
-   edge (a washed-out sky) limits it to 0.45, so the photo is tagged.
+8. **Exact edges** (`edges::place`). Each side is cut into 32 pieces, and in each piece the place is looked
+   up where the colour is half way from white to picture. Edges of prints are bowed and wavy by several
+   pixels, and an end can bend away.
+   - The **tilt** is corrected from the course of all sides. Below 0.03° it is set to zero: nobody sees it,
+     and Lightroom would have to resample the whole picture. The *History* then says *Crop Rectangle*
+     instead of *Multiple Settings*, because the crop is the only setting that changed.
+   - All pieces on top of each other show how **wide** the edge is (`width`): going outwards from the
+     picture, it begins where the colours differ more, and change faster, than they usually do inside.
+   - A **shadow** can look like the edge of the picture. A band next to the white is searched for one more
+     step if it is grey, even along the side, at least 60 % as bright as the white and gets darker towards
+     the print. A printed frame or a plain background keeps its tone and is left alone.
+   - The line goes where 95 % of the pieces are past their edge. At most that is 1.5 % of the picture for
+     the width of the edge and 4 pixels of the small copy for its waves.
 
-The thresholds were set on simulated scans: about thirty sample photos placed on white with tilt,
-uneven light, shadow, dust, noise and paper borders, with the true crop known. Of 980 such scans 967
-were cropped correctly: less than 0.4 % white left, and less than 4 % of the picture lost (12 % for
-tilted scans without a margin on some sides, where straightening costs the corners). Of the other 13,
-ten kept a thin sliver of white, two kept their paper border, and one lost a little more than that. In
-a separate set of 70 pictures whose sky fades to white 45 were correct, and 21 of the 25 others were
-tagged or not cropped. The generator is not in the repository; `engine/tests/print.rs` covers the
-basic cases. **Real scans are missing**, and they matter more than any of these numbers.
+   If white and picture are too much alike to measure, the older rule applies (`settle`: past blur and
+   grey shadow in the small copy).
+9. **Last check** (`white_left`): the outermost pixels of the finished crop are compared with the white
+   further out. If more than 8 % of a side still looks like it (60 % where no edge was found), the
+   confidence is limited to 0.45 and the photo is tagged.
+10. **Confidence** follows the worst side. If the colours go on changing behind the edge at half the rate
+   they have at the edge or more (`goes_on`: a washed-out sky that dissolves into the white), it is
+   limited to 0.45 as well.
+
+The thresholds were set on simulated scans with a known crop, made from about thirty sample photos. The
+generators are not in the repository; `engine/tests/print.rs` covers the basic cases.
+
+| Simulated scans | | 0.3.0.17 | 0.3.0.18 |
+| --- | --- | --- | --- |
+| 520 modelled on strips of real 800 dpi scans: white of different brightness, soft shadow, blur, bowed edges, pale skies | correct | 292 | 510 |
+| | white or shadow visible in the crop | 212 | 4 |
+| | a side cut more than 1.2 % too deep | 16 | 6 |
+| | one of the two and not tagged | 185 | 2 |
+| | tagged although correct | 20 | 11 |
+| 96 of the same kind with printed bands or a plain background at the edge | correct | 72 | 85 |
+| | not correct and not tagged | 18 | 11 |
+| 980 older ones, 1300 to 4000 px wide: tilt, uneven light, dust, noise, paper borders | correct | 967 | 969 |
+| | tagged although correct | 51 | 21 |
+| 70 with a sky that fades to white | correct | 45 | 52 |
+
+*Correct* means in the first two groups that no side is cut more than 1.2 % too deep and no more than 4 %
+of a side shows white or shadow by more than 9 of 255 levels; in the others less than 0.4 % white and
+less than 4 % of the picture lost (12 % for tilted scans without a margin on some sides, where
+straightening costs the corners). With a trim of 0.1 % a side
+loses 13 pixels of a simulated 800 dpi scan, blur and waves included; before it was 10.6. The time is
+about the same: 8 scans of 100 MB take 1.7 s instead of 1.4 s on two cores.
+
+Known weak spots: several printed lines within the outer 1.5 % of the picture (cut off with the white); a
+picture edge that has exactly the tone of the shadow next to it (a faint grey line can stay); keeping the
+paper border, which works for only half of the simulated prints with one.
+
+**Real scans matter more than any of these numbers.** The look of real edges was taken from ten screenshot
+strips of five scans. When a crop is off, start with `--report`.
 
 An automatic choice between film and print was tried and dropped: a film strip on a light table has
 white around it too, and prints without a white edge then went to the film detector, which cut into
@@ -306,7 +362,7 @@ Before a public release (beta or 1.0):
    check-release` only checks). Pushing the tag is what starts the release build:
    `.github/workflows/release.yml` builds the engines for macOS and Windows and attaches
    `AutoCrop.lrplugin.zip` and `SHA256SUMS.txt` to the GitHub release. Without `make`, for example on
-   Windows: `git tag -a v0.3.0.17 -m "AutoCrop 0.3.0.17"` and `git push origin v0.3.0.17`.
+   Windows: `git tag -a v0.3.0.18 -m "AutoCrop 0.3.0.18"` and `git push origin v0.3.0.18`.
    The same workflow runs for a push to `main` and can be started by hand on the *Actions* tab; the
    finished zip is then under *Artifacts* on the page of the run. If the macOS job ends with *The job
    was not acquired by Runner*, GitHub had no machine free: choose *Re-run failed jobs*. That is why the
@@ -322,7 +378,8 @@ used, and they are not in the repository. Public sets were checked: the BlueNeg 
 (Hugging Face) are already cropped to the frame and useless for this. More scans, especially from
 other holders and film types, would help most.
 
-Prints: only simulated scans (see *Print detector*). Real ones are needed.
+Prints: simulated scans, and ten screenshot strips of five real ones for the look of the edges (see
+*Print detector*). None are in the repository. Real scans are needed.
 
 ## Windows
 
@@ -338,7 +395,8 @@ What was tested in Lightroom Classic 15.0 on Windows, with 0.3.0.17, four real T
 a catalog without the keyword: Lightroom stores the crops exactly as sent, the keyword is created, set
 and taken off again, the photos are found again for *Restore*, and film mode gets its previews. The
 print and the film detector, which work differently, put the edges of these scans within 0.6 % of the
-picture of each other.
+picture of each other. A first bigger batch showed the two problems of [#2](../../issues/2), which
+0.3.0.18 is meant to fix.
 
 What was tested outside Lightroom: CI runs the engine's own tests on Windows. The engine built there
 and a MinGW build were then run under Wine, with identical results, started by the plug-in's own Lua
@@ -354,8 +412,8 @@ for the unsigned exe. When it is confirmed, update the notes in the README (*Bet
 
 - In Lightroom itself only prints have been tried, on Windows (see above). Nothing in this fork has been
   tried on macOS yet.
-- The print detector was tuned on simulated scans and has seen only a few real ones. It handles one
-  picture per scan, and only white or light grey around it.
+- The print detector was tuned on simulated scans. 0.3.0.18 has not been confirmed on a real batch yet
+  ([#2](../../issues/2)). It handles one picture per scan, and only white or light grey around it.
 - No notarised macOS binary (no Apple Developer ID): the engine is ad-hoc signed, and the plug-in
   removes the download quarantine flag on first run.
 - The film detector was tested only on camera scans of 35 mm film from one setup; other formats and

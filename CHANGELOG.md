@@ -5,6 +5,27 @@ Plug-in Manager. It is raised with every change. Versions up to 0.2.0.15 are tho
 [original project](https://github.com/agiagoulas/film-scan-autocrop-lightroom); from 0.3.0.16 on they
 belong to this fork.
 
+## 0.3.0.18
+
+Prints and scanner scans; film detection is unchanged. Both problems come from a first batch of real
+800 dpi scans ([#2](../../issues/2)). The fixes were checked with simulated scans modelled on that batch
+and with screenshot strips from it, not yet with the scans themselves.
+
+- **Fixed: white could stay along a whole side, and the photo got no tag** (samples 617 and 632). The
+  detector expected one tone of white in the whole scan. Next to a dark print, or where little white is
+  left, the scanner lid can be much darker than elsewhere, and such a side was taken for picture that
+  reaches the border of the scan. Sides are now also found by the line along which the colours change,
+  whatever the tone of the white.
+- **Fixed: thin slivers of white or shadow along an edge** (samples 598, 602 and 614). The crop was placed
+  in a small copy of the scan, where one pixel stands for three or four, and in the middle of the blur.
+  Now every side is measured again in the full-size scan, piece by piece, and the crop starts where blur
+  and shadow are over. In an 800 dpi scan that takes 2 to 3 pixels more per side.
+- **The finished crop is checked.** If part of a side still looks like the scanner lid, the photo gets the
+  keyword *AutoCrop: check*.
+- Fewer photos are tagged although their crop is fine.
+- Engine: the new option `--report` writes what was measured on each print into a text file (numbers and
+  colours, no paths), to find out why a crop is off.
+
 ## 0.3.0.17
 
 - **Fixed: every run stopped with *bad argument #2 to 'format' (number expected, got string)*** in

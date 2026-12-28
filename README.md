@@ -16,9 +16,10 @@ It works with two kinds of scans:
 > Windows. The film detection is unchanged. Please report problems with the new parts
 > [here](../../issues), not to the original project.
 >
-> **Beta.** Tried in Lightroom Classic 15.0 on Windows with a few real scans of prints: cropping and
-> tagging work. Film scans in this fork, macOS and other Lightroom versions have only been tested with
-> a simulated Lightroom. Try it on a few photos first.
+> **Beta.** Tried in Lightroom Classic 15.0 on Windows with a first batch of real scans of prints:
+> cropping and tagging work, and the white that stayed on some of them is what version 0.3.0.18 is about.
+> Film scans in this fork, macOS and other Lightroom versions have only been tested with a simulated
+> Lightroom. Try it on a few photos first.
 
 ## Examples
 
@@ -160,7 +161,8 @@ classic image processing: no AI, no cloud.
 *Prints and scanner scans:* the program reads the scan file itself if it is a JPEG, TIFF or PNG; of
 other files Lightroom renders a small preview. It measures the white along the edge of the scan,
 follows it inwards until the picture starts, and lays a straight line along each side. The lines
-give the tilt and the crop.
+give the tilt and the crop. Then it measures every side again in the full-size scan, so that the crop
+starts right behind blur and shadow, and checks whether any white is left in the finished crop.
 
 *Film:* Lightroom renders a small preview of each photo. The program looks for the straight edges of
 the picture frame and, on 35 mm film, for the two rows of sprocket holes, whose fixed spacing tells
@@ -208,7 +210,8 @@ landscape strip and slides in dark mounts are **not supported** (see Limits).
 
 **Why is a photo tagged "AutoCrop: check"?** An edge was hard to see: a very pale sky that runs into
 the white of the scanner, a dark picture edge against the film rim, or a side that had to be worked
-out from the others. The crop is usually still close.
+out from the others. Or some white is still in the crop, for example at a bent corner. The crop is
+usually still close.
 
 ## Troubleshooting
 
@@ -239,9 +242,13 @@ works. AutoCrop only changes a photo when needed (a photo without a crop is chan
 crop with the Crop tool, or press *Reset crop* and crop by hand. [CONTRIBUTING.md](CONTRIBUTING.md)
 says where to report it and what to send.
 
-**A thin white line or a line of film rim is still visible.** Raise *Trim inward* in the settings.
-Prints and film frames are rarely perfectly rectangular, and one rotated rectangle cannot follow
-all four sides exactly.
+**A thin white line or a line of film rim is still visible.** For prints, install version 0.3.0.18 or
+later first: older versions often left a line of white or shadow. Otherwise raise *Trim inward* in the
+settings. Prints and film frames are rarely perfectly rectangular, and one rotated rectangle cannot
+follow all four sides exactly.
+
+**White stays along a whole side of a print.** Versions up to 0.3.0.17 did not see the edge where the
+white is much darker on one side than elsewhere in the scan. Install version 0.3.0.18 or later.
 
 **Log file.** The plug-in writes `AutoCrop.log` to Lightroom's log folder:
 
@@ -264,13 +271,15 @@ Be aware of these before you run it on a big batch:
 
 **Prints and scanner scans**
 
-- Measured on simulated scans: 967 of 980 were cropped correctly, and most of the others kept a thin
-  sliver of white. Only a few real scans have been tried so far, and real scans may do worse.
+- Measured on simulated scans only. Of 520 modelled on real 800 dpi scans, 510 were cropped correctly
+  and 8 of the other 10 were tagged. Real scans may do worse.
 - **One picture per scan.** With several prints on one scan the crop goes round all of them.
 - **Only white or light grey is removed.** A black background (open scanner lid) or a black scanner
   edge counts as part of the picture, and such a scan is left as it is.
 - **Very pale skies** that run into the white can be cut off, because there is no edge to see. Most
   of these photos are tagged, but not all.
+- **Printed lines or bands within the outer 1.5 % of the picture** are difficult: 85 of 96 such scans were
+  correct, the others lost a line or kept a trace of the edge without a tag.
 - Prints may be tilted by up to about 10 degrees.
 - White narrower than about 0.3 % of the scan's longer side can stay, and prints with rounded
   corners keep some white in the corners.

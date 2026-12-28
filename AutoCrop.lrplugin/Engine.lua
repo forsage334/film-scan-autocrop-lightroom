@@ -49,8 +49,9 @@ end
 
 -- images: array of { id = "...", path = "..." }; options: { mode, aspect, margin, ... }
 -- threads: how many images to analyse at once (nil: one per core, at most 8).
+-- reportPath: text file for what was measured on each print (nil: none).
 -- Returns a table keyed by id, or nil, errorMessage.
-function M.detect(images, options, workDir, tag, threads)
+function M.detect(images, options, workDir, tag, threads, reportPath)
   tag = tag or "1"
   local missing = M.missing()
   if missing then return nil, missing end
@@ -71,7 +72,8 @@ function M.detect(images, options, workDir, tag, threads)
   f:close()
 
   local code = run(quote(exe) .. " detect --manifest " .. quote(manifestPath) .. " --out " .. quote(outPath)
-    .. (threads and (" --threads " .. tostring(threads)) or "") .. " 2> " .. quote(errPath))
+    .. (threads and (" --threads " .. tostring(threads)) or "")
+    .. (reportPath and (" --report " .. quote(reportPath)) or "") .. " 2> " .. quote(errPath))
   if code ~= 0 or not LrFileUtils.exists(outPath) then
     local said = (readAll(errPath) or ""):gsub("%s+$", "")
     return nil, "Detection engine failed (exit code " .. tostring(code) .. ")" .. (said ~= "" and ("\n" .. said) or "")
