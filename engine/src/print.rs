@@ -2,7 +2,7 @@
 //! already cropped to the picture, more or less, and what is left around it is the white of the
 //! scanner lid (or of the paper). It has nothing to do with the film detector in `lib.rs`.
 //!
-//! How it works, per image:
+//! How it works, per image, in a copy of 1400 pixels up to step 6:
 //!  1. The tone of the white surround is measured in a thin ring along the image border.
 //!  2. From every point of the border a ray runs inwards until the scan stops being white.
 //!     These first departures trace the outline of the picture.
@@ -10,10 +10,14 @@
 //!  4. Each side is the straight line with the most outline points on it and the fewest outside
 //!     it. Rays that start in the picture mean that the picture reaches the image border there:
 //!     such a side is the image border and there is nothing to remove.
-//!  5. Optionally the print's own white paper border is taken off in the same way.
-//!  6. The edges are moved past blur and scanner shadow, and the rectangle is fitted into the
-//!     image, because Lightroom cannot crop outside it.
+//!  5. Sides that these steps cannot explain get a second look: the white next to a dark print can be
+//!     much darker than elsewhere in the scan, so a line along which the colours change counts too.
+//!  6. Optionally the print's own white paper border is taken off in the same way.
+//!  7. All sides are measured again in the scan itself, past blur and scanner shadow (`edges.rs`),
+//!     and the rectangle is fitted into the image, because Lightroom cannot crop outside it.
+//!  8. The finished crop is checked for white that is left.
 
+use crate::edges::{self, Scan};
 use image::{DynamicImage, GenericImageView};
 
 /// Long edge of the analysis image.
@@ -26,10 +30,16 @@ const WHITE_MIN: f32 = 0.70;
 const WHITE_CHROMA: f32 = 0.12;
 /// White narrower than this (in analysis pixels) needs a closer look.
 const SLIVER: f32 = 4.0;
+/// If the colour goes on changing like this behind an edge (see `edges.rs`), it is no edge but a
+/// pale sky that dissolves into the white. In simulated scans 99 % of the edges of prints stay
+/// below 0.3, dissolving skies are at 0.5 to 1.1.
+const DISSOLVES: f32 = 0.5;
+/// Share of the scan at each side in which the white is expected to end.
+const FAR: f32 = 0.12;
 
-type Rgb = [f32; 3];
+pub(crate) type Rgb = [f32; 3];
 
-fn diff(a: &Rgb, b: &Rgb) -> f32 {
+pub(crate) fn diff(a: &Rgb, b: &Rgb) -> f32 {
     (a[0] - b[0])
         .abs()
         .max((a[1] - b[1]).abs())
@@ -40,7 +50,7 @@ fn darkest(c: &Rgb) -> f32 {
     c[0].min(c[1]).min(c[2])
 }
 
-fn chroma(c: &Rgb) -> f32 {
+pub(crate) fn chroma(c: &Rgb) -> f32 {
     c[0].max(c[1]).max(c[2]) - darkest(c)
 }
 
@@ -48,7 +58,7 @@ fn luma(c: &Rgb) -> f32 {
     0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
 }
 
-fn median(v: &mut [f32]) -> f32 {
+pub(crate) fn median(v: &mut [f32]) -> f32 {
     if v.is_empty() {
         return 0.0;
     }
@@ -56,7 +66,16 @@ fn median(v: &mut [f32]) -> f32 {
     *v.select_nth_unstable_by(m, |a, b| a.total_cmp(b)).1
 }
 
-fn median_rgb(v: &[Rgb]) -> Rgb {
+/// Value that the share `q` of the numbers does not exceed.
+pub(crate) fn quantile(v: &mut [f32], q: f32) -> f32 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    let k = ((v.len() - 1) as f32 * q).round() as usize;
+    *v.select_nth_unstable_by(k, |a, b| a.total_cmp(b)).1
+}
+
+pub(crate) fn median_rgb(v: &[Rgb]) -> Rgb {
     let mut out = [0.0; 3];
     for (k, o) in out.iter_mut().enumerate() {
         let mut c: Vec<f32> = v.iter().map(|p| p[k]).collect();
@@ -139,17 +158,18 @@ impl Img {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Side {
+pub(crate) enum Side {
     Left,
     Top,
     Right,
     Bottom,
 }
 
-const SIDES: [Side; 4] = [Side::Left, Side::Top, Side::Right, Side::Bottom];
+const NAMES: [&str; 4] = ["left", "top", "right", "bottom"];
+pub(crate) const SIDES: [Side; 4] = [Side::Left, Side::Top, Side::Right, Side::Bottom];
 
 impl Side {
-    fn vertical(self) -> bool {
+    pub(crate) fn vertical(self) -> bool {
         matches!(self, Side::Left | Side::Right)
     }
 
@@ -430,7 +450,7 @@ fn tilt(pts: &[Vec<(f32, f32)>; 4]) -> f32 {
             deg += (num / den).atan().to_degrees().clamp(-0.4, 0.4) as f32;
         }
     }
-    if deg.abs() < 0.03 {
+    if deg.abs() < edges::LEVEL {
         0.0
     } else {
         deg
@@ -742,9 +762,6 @@ fn paper_border(
             return None;
         }
     }
-    if std::env::var("AUTOCROP_DEBUG").is_ok() {
-        eprintln!("paper {tone:?} starts {starts:?} single {single}\n  inner {inner:?}");
-    }
     // The band must end in a clear line, and a border is a border: not half the print.
     let widest = if single { 0.12 } else { 0.28 } * short;
     let width = |i: usize| inner[i].depth - edges[i].depth;
@@ -777,6 +794,117 @@ fn paper_border(
         }
     }
     Some((out, tone))
+}
+
+/// A line on which the colour changes in the same way along most of a side.
+#[derive(Clone, Copy, Debug)]
+struct Common {
+    depth: f32,
+    /// Share of the side where it changes.
+    share: f32,
+    /// Typical size of the change.
+    step: f32,
+}
+
+/// Bright and nearly without colour, like the lid, whatever its exact tone.
+pub(crate) fn whitish(c: &Rgb) -> bool {
+    darkest(c) >= WHITE_MIN - 0.08 && chroma(c) <= WHITE_CHROMA
+}
+
+/// Looks for the edge of the picture without knowing how bright the white is on this side. The
+/// white next to a print can be a good deal darker on one side than on the others (narrow gap,
+/// dark picture, shadow of the lid), and a pale sky can be nearly as light as the white. What
+/// gives the edge away in both cases: from the white inwards it is the first place where the
+/// colour changes in the same way along most of the side.
+fn common_line(im: &Img, ok: &[bool], side: Side, rect: Rect) -> Option<Common> {
+    let (lo, hi) = if side.vertical() {
+        (rect.1, rect.3)
+    } else {
+        (rect.0, rect.2)
+    };
+    let pad = 0.03 * (hi - lo) + 2.0;
+    let lo = (lo + pad).max(0.0) as usize;
+    let hi = ((hi - pad).max(0.0) as usize).min(side.len(im));
+    if hi < lo + 60 {
+        return None;
+    }
+    let far = (FAR * side.depth(im) as f32) as usize;
+    // colours averaged over a few pixels along the side, against noise and dust
+    let row = |d: usize| -> Vec<Option<Rgb>> {
+        let raw: Vec<Option<Rgb>> = (lo..hi)
+            .map(|a| {
+                let (x, y) = side.px(im, a, d);
+                ok[y * im.w + x].then(|| *im.at(x, y))
+            })
+            .collect();
+        (0..raw.len())
+            .map(|i| {
+                let near = &raw[i.saturating_sub(3)..(i + 4).min(raw.len())];
+                let mut sum = [0.0; 3];
+                for c in near {
+                    for (a, b) in sum.iter_mut().zip((*c)?) {
+                        *a += b;
+                    }
+                }
+                Some(sum.map(|v| v / near.len() as f32))
+            })
+            .collect()
+    };
+    let rows: Vec<Vec<Option<Rgb>>> = (0..(far + 8).min(side.depth(im))).map(row).collect();
+    let n = (hi - lo) as f32;
+    // Is it still the white at this depth? Whitish and smooth along the side.
+    let white = |d: usize| -> bool {
+        let r = &rows[d];
+        let mut there = 0.0;
+        let mut good = 0.0;
+        for (i, c) in r.iter().enumerate() {
+            let Some(c) = c else { continue };
+            there += 1.0;
+            let next = r.get(i + 14).copied().flatten().unwrap_or(*c);
+            if whitish(c) && diff(c, &next) <= 0.03 {
+                good += 1.0;
+            }
+        }
+        there >= 0.6 * n && good >= 0.8 * there
+    };
+    let mut best: Option<Common> = None;
+    for d in 3..rows.len().saturating_sub(7) {
+        let steps: Vec<Rgb> = (0..rows[d].len())
+            .filter_map(|i| {
+                let (a, b, c) = (rows[d - 2][i]?, rows[d + 2][i]?, rows[d + 7][i]?);
+                // It must stay different: a thin line in the white is dirt or part of the scanner.
+                if diff(&a, &c) < 0.010 {
+                    return Some([0.0; 3]);
+                }
+                Some(std::array::from_fn(|k| b[k] - a[k]))
+            })
+            .collect();
+        if (steps.len() as f32) < 0.6 * n {
+            continue; // empty corner of the straightened scan
+        }
+        if !white(d - 2) {
+            break;
+        }
+        let typical = median_rgb(&steps);
+        let size = typical.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let step = typical.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        if step < 0.012 {
+            continue;
+        }
+        let same = steps
+            .iter()
+            .filter(|s| s.iter().zip(typical).map(|(a, b)| a * b).sum::<f32>() / size >= 0.010)
+            .count() as f32
+            / steps.len() as f32;
+        if same >= 0.75 && best.is_none_or(|b| step > b.step) {
+            best = Some(Common {
+                depth: d as f32 + 0.5,
+                share: same,
+                step,
+            });
+        }
+    }
+    best
 }
 
 /// Moves an edge inwards past the blur, the scanner's shadow line and what is left of the
@@ -889,6 +1017,64 @@ fn fit_inside(rect: Rect, theta: f32, w: f32, h: f32) -> Rect {
     (l + w / 2.0, t + h / 2.0, r + w / 2.0, b + h / 2.0)
 }
 
+fn exact_course(p: &Option<edges::Placed>) -> Option<String> {
+    let p = p.as_ref()?;
+    let c: Vec<String> = p
+        .side
+        .course
+        .iter()
+        .map(|c| c.map_or("?".to_string(), |c| format!("{c:.0}")))
+        .collect();
+    Some(c.join(" "))
+}
+
+/// Depths at which the report shows the colours of a side, in units: across an edge, and into the
+/// scan where no edge was found, because there may be white that was taken for picture.
+const ACROSS: [f32; 11] = [
+    -20.0, -12.0, -7.0, -4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 5.0, 10.0,
+];
+const INWARDS: [f32; 12] = [
+    1.0, 2.0, 4.0, 7.0, 12.0, 20.0, 30.0, 45.0, 65.0, 90.0, 120.0, 160.0,
+];
+
+fn rgb(c: &Rgb) -> String {
+    c.map(|v| format!("{:.0}", v * 255.0)).join("/")
+}
+
+/// A row of colours along the depths, for the report.
+fn colour_row(
+    scan: &Scan,
+    theta: f32,
+    lines: &edges::Lines,
+    i: usize,
+    unit: f32,
+    edge: bool,
+) -> String {
+    let depths: &[f32] = if edge { &ACROSS } else { &INWARDS };
+    let depths: Vec<f32> = depths.iter().map(|d| d * unit).collect();
+    edges::colours(scan, theta, lines, i, &depths)
+        .iter()
+        .map(|c| c.as_ref().map_or("-".to_string(), rgb))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Report on a scan in which there was nothing to remove: the colours at its borders.
+fn borders(img: &DynamicImage, im: &Img) -> String {
+    let scan = Scan::new(img);
+    let unit = scan.w.max(scan.h) / im.w.max(im.h) as f32;
+    let lines = [-scan.w / 2.0, -scan.h / 2.0, scan.w / 2.0, scan.h / 2.0];
+    let rows: Vec<String> = NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let row = colour_row(&scan, 0.0, &lines, i, unit, false);
+            format!("  {name:6} from the border inwards {row}")
+        })
+        .collect();
+    rows.join("\n")
+}
+
 /// Result of the print detector, normalised to the image like `Detection`.
 #[derive(Clone, Debug)]
 pub struct Print {
@@ -913,9 +1099,41 @@ struct Found {
     st: Img,
     ok: Vec<bool>,
     edges: [Edge; 4],
+    /// Sides found by `common_line`.
+    common: [Option<Common>; 4],
 }
 
 impl Found {
+    /// Second look at the sides without a clear line, or with one far inside the scan (a picture
+    /// that is pale all over lets the rays run through to the first dark thing).
+    fn look_again(&mut self) {
+        let (w, h) = (self.st.w as f32, self.st.h as f32);
+        for _ in 0..2 {
+            for (i, side) in SIDES.iter().enumerate() {
+                let e = &self.edges[i];
+                let near = e.depth <= FAR * side.depth(&self.st) as f32;
+                if self.common[i].is_none() && self.real(i) && e.outside < 0.1 && near {
+                    continue;
+                }
+                let mut rect = rect_of(&self.st, &self.edges);
+                if rect.2 - rect.0 < 0.3 * w || rect.3 - rect.1 < 0.3 * h {
+                    rect = (0.0, 0.0, w, h);
+                }
+                let Some(line) = common_line(&self.st, &self.ok, *side, rect) else {
+                    continue;
+                };
+                self.common[i] = Some(line);
+                self.edges[i] = Edge {
+                    depth: line.depth,
+                    support: line.share,
+                    outside: 0.0,
+                    open: false,
+                    seen: line.share,
+                };
+            }
+        }
+    }
+
     /// A side that is a real line between white and picture. In simulated scans the clearest
     /// side of a real white edge has 85 % or more of its length on one line; lines that are only
     /// picture content (a horizon under a pale sky) stay below 35 %.
@@ -981,6 +1199,7 @@ fn find(im: &Img, white: &White) -> Found {
             st,
             ok,
             edges,
+            common: [None; 4],
         }
     };
     let hits: [Vec<Hit>; 4] = SIDES.map(|s| rays(im, None, s, 0, white));
@@ -999,9 +1218,20 @@ fn find(im: &Img, white: &White) -> Found {
     }
 }
 
-/// Finds the picture in a scan with white around it.
-pub fn detect(img: &DynamicImage, margin: f32, remove_paper_border: bool) -> Print {
+/// Finds the picture in a scan with white around it. `report` receives what was measured, as text.
+pub fn detect(
+    img: &DynamicImage,
+    margin: f32,
+    remove_paper_border: bool,
+    mut report: Option<&mut String>,
+) -> Print {
     let im = Img::load(img);
+    // For scans that keep their full size: why, and the colours at the borders.
+    let mut nothing = |why: &str| {
+        if let Some(r) = report.as_deref_mut() {
+            r.push_str(&format!("{why}\n{}\n", borders(img, &im)));
+        }
+    };
     let (w, h) = (im.w as f32, im.h as f32);
     let whole = Print {
         cx: 0.5,
@@ -1020,33 +1250,27 @@ pub fn detect(img: &DynamicImage, margin: f32, remove_paper_border: bool) -> Pri
     for white in surrounds(&im) {
         let f = find(&im, &white);
         let v = f.quality();
-        if std::env::var("AUTOCROP_DEBUG").is_ok() {
-            eprintln!(
-                "candidate {:?} limit {:.3} angle {:.2} quality {v:.0} {:?}",
-                white.tone,
-                white.limit,
-                f.angle,
-                f.edges
-                    .map(|e| (e.depth, e.support, e.outside, e.open, e.seen))
-            );
-        }
         if best.as_ref().is_none_or(|b| v > b.0 * 1.05) {
             best = Some((v, white, f));
         }
     }
-    let Some((_, white, found)) = best else {
+    let Some((_, white, mut found)) = best else {
+        nothing("no white found at the border: nothing to remove");
         return whole;
     };
-    let real: [bool; 4] = std::array::from_fn(|i| found.real(i));
+    found.look_again();
+    let real: [bool; 4] = std::array::from_fn(|i| found.real(i) || found.common[i].is_some());
     let evidence = real.iter().any(|r| *r);
     let Found {
         angle,
         st,
         ok,
         mut edges,
+        common,
     } = found;
     if !evidence && edges.iter().filter(|e| e.open).count() >= 2 {
         // No side with a real white edge: pale picture content, nothing to remove.
+        nothing("no side ends in white: nothing to remove");
         return whole;
     }
     for (e, real) in edges.iter_mut().zip(real) {
@@ -1060,10 +1284,12 @@ pub fn detect(img: &DynamicImage, margin: f32, remove_paper_border: bool) -> Pri
 
     // No white along any side: nothing to do.
     let has_white = |e: &Edge| !e.open && e.depth >= 1.5;
-    if edges.iter().all(|e| e.open) && angle.abs() < 0.03 {
+    if edges.iter().all(|e| e.open) && angle.abs() < edges::LEVEL {
+        nothing("no side has white: nothing to remove");
         return whole;
     }
     if outer.2 - outer.0 < 0.08 * w || outer.3 - outer.1 < 0.08 * h {
+        nothing("the sides do not enclose a picture");
         return Print {
             confidence: 0.0,
             clean: false,
@@ -1089,24 +1315,51 @@ pub fn detect(img: &DynamicImage, margin: f32, remove_paper_border: bool) -> Pri
             settled[i].depth = settle(&st, &ok, *side, &final_edges[i], rect0, &whites);
         }
     }
-    let mut rect = rect_of(&st, &settled);
+    // The small copy has done its part. From here on in pixels of the scan, from its centre.
+    let scan = Scan::new(img);
+    let (kx, ky) = (scan.w / w, scan.h / h);
+    let unit = (kx + ky) / 2.0;
+    let has_edge: [bool; 4] = std::array::from_fn(|i| !final_edges[i].open);
+    let rough = [
+        (rect0.0 - w / 2.0) * kx,
+        (rect0.1 - h / 2.0) * ky,
+        (rect0.2 - w / 2.0) * kx,
+        (rect0.3 - h / 2.0) * ky,
+    ];
+    let exact = edges::place(&scan, theta, rough, has_edge, unit);
+    let theta = exact.theta;
+    let mut l = exact.lines;
+    for i in 0..4 {
+        // outwards is negative for left and top
+        let out = if i < 2 { -1.0 } else { 1.0 };
+        if !has_edge[i] {
+            // nothing to remove here: as far as the scan goes
+            l[i] = out * if i % 2 == 0 { scan.w } else { scan.h } / 2.0;
+        } else if exact.sides[i].is_none() {
+            // white and picture are too much alike for a measurement
+            l[i] -= out * (settled[i].depth - final_edges[i].depth) * unit;
+        }
+    }
 
     // Trim (negative margin) only where white was removed; an open side has no white to hide.
-    let (rw, rh) = (rect.2 - rect.0, rect.3 - rect.1);
-    let add = |i: usize, size: f32| {
-        if settled[i].open {
-            0.0
-        } else {
-            margin * size
+    let (rw, rh) = (l[2] - l[0], l[3] - l[1]);
+    for i in 0..4 {
+        if has_edge[i] {
+            let out = if i < 2 { -1.0 } else { 1.0 };
+            l[i] += out * margin * if i % 2 == 0 { rw } else { rh };
         }
-    };
-    rect = (
-        rect.0 - add(0, rw),
-        rect.1 - add(1, rh),
-        rect.2 + add(2, rw),
-        rect.3 + add(3, rh),
+    }
+    let rect = fit_inside(
+        (
+            l[0] + scan.w / 2.0,
+            l[1] + scan.h / 2.0,
+            l[2] + scan.w / 2.0,
+            l[3] + scan.h / 2.0,
+        ),
+        theta,
+        scan.w,
+        scan.h,
     );
-    rect = fit_inside(rect, theta, w, h);
 
     // Confidence: the worst side decides.
     let conf_side = |e: &Edge| -> f32 {
@@ -1119,51 +1372,139 @@ pub fn detect(img: &DynamicImage, margin: f32, remove_paper_border: bool) -> Pri
         };
         s - (1.6 * (e.outside - 0.03).max(0.0)).min(0.6)
     };
-    let mut confidence = final_edges
-        .iter()
-        .chain(edges.iter())
-        .map(conf_side)
-        .fold(1.0f32, f32::min)
-        .max(0.0);
-    let soft = SIDES
-        .iter()
-        .enumerate()
-        .any(|(i, side)| !edges[i].open && fades(&st, &ok, *side, edges[i].depth, outer));
-    if !evidence || soft {
+    let mut confidence = 1.0f32;
+    // Why the photo needs a look, for the report.
+    let mut doubts: Vec<String> = Vec::new();
+    for (i, name) in NAMES.iter().enumerate() {
+        let c = conf_side(&final_edges[i]).min(conf_side(&edges[i]));
+        if c < 0.5 {
+            doubts.push(format!("{name}: only part of the side lies on the line"));
+        }
+        confidence = confidence.min(c.max(0.0));
+    }
+    if !evidence {
+        doubts.push("no side with a clear edge".into());
         confidence = confidence.min(0.45);
+    }
+    for (i, name) in NAMES.iter().enumerate() {
+        let soft = !edges[i].open
+            && match &exact.sides[i] {
+                Some(p) => p.goes_on > DISSOLVES,
+                None => fades(&st, &ok, SIDES[i], edges[i].depth, outer),
+            };
+        if soft {
+            doubts.push(format!("{name}: the white dissolves into the picture"));
+            confidence = confidence.min(0.45);
+        }
+    }
+    // The last word has the finished crop: is there still white in it?
+    let finished = [
+        rect.0 - scan.w / 2.0,
+        rect.1 - scan.h / 2.0,
+        rect.2 - scan.w / 2.0,
+        rect.3 - scan.h / 2.0,
+    ];
+    let left: [f32; 4] = std::array::from_fn(|i| {
+        edges::white_left(
+            &scan,
+            theta,
+            &finished,
+            i,
+            exact.sides[i].as_ref(),
+            has_edge[i],
+            unit,
+        )
+    });
+    for (i, name) in NAMES.iter().enumerate() {
+        if left[i] > if has_edge[i] { 0.08 } else { 0.6 } {
+            doubts.push(format!("{name}: the crop still looks white here"));
+            confidence = confidence.min(0.45);
+        }
     }
     if edges.iter().filter(|e| e.support <= 0.0).count() >= 2 {
         confidence = confidence.min(0.3);
     }
     let (fw, fh) = (rect.2 - rect.0, rect.3 - rect.1);
-    if fw < 0.08 * w || fh < 0.08 * h {
+    if fw < 0.08 * scan.w || fh < 0.08 * scan.h {
+        doubts.push("hardly anything would be left of the picture".into());
         confidence = 0.0;
     }
 
     let (sn, cs) = theta.sin_cos();
     let (dx, dy) = (
-        (rect.0 + rect.2) / 2.0 - w / 2.0,
-        (rect.1 + rect.3) / 2.0 - h / 2.0,
+        (rect.0 + rect.2) / 2.0 - scan.w / 2.0,
+        (rect.1 + rect.3) / 2.0 - scan.h / 2.0,
     );
     let found = std::array::from_fn(|i| has_white(&edges[i]) || has_paper);
-    if std::env::var("AUTOCROP_DEBUG").is_ok() {
-        eprintln!(
-            "print white {:?} limit {:.3} angle {angle:.3} paper {has_paper} soft {soft}",
-            white.tone, white.limit
-        );
-        for (i, n) in ["left", "top", "right", "bottom"].iter().enumerate() {
-            eprintln!(
-                "  {n:6} outer {:?}\n         final {:?} settled {:.1}",
-                edges[i], final_edges[i], settled[i].depth
-            );
+    if report.is_some() {
+        let mut say = |text: String| {
+            if let Some(r) = report.as_deref_mut() {
+                r.push_str(&text);
+                r.push('\n');
+            }
+        };
+        say(format!(
+            "main white {}, tilt {:.3}, one unit is {unit:.2} px{}",
+            rgb(&white.tone),
+            theta.to_degrees(),
+            if has_paper {
+                ", paper border removed"
+            } else {
+                ""
+            },
+        ));
+        for d in &doubts {
+            say(format!("  CHECK {d}"));
+        }
+        for (i, name) in NAMES.iter().enumerate() {
+            let e = &edges[i];
+            let from_border = if i % 2 == 0 { scan.w } else { scan.h } / 2.0 - finished[i].abs();
+            let how = match &common[i] {
+                _ if e.open => "open".to_string(),
+                Some(c) => format!("common line, step {:.0}", c.step * 255.0),
+                None => "rays".to_string(),
+            };
+            // where the method used up to 0.3.0.17 would have cut
+            let inwards = if i < 2 { 1.0 } else { -1.0 };
+            let size = if i % 2 == 0 { rw } else { rh };
+            let old = rough[i]
+                + inwards * ((settled[i].depth - final_edges[i].depth) * unit - margin * size);
+            let further_out = (finished[i] - old) * inwards;
+            let measured = match &exact.sides[i] {
+                Some(p) => {
+                    let mut c: Vec<f32> = p.side.course.iter().flatten().copied().collect();
+                    let known = c.len();
+                    let middle = median(&mut c);
+                    let most = c.iter().fold(f32::MIN, |a, v| a.max(*v));
+                    format!(
+                        "edge {:.1} px wide, behind it {:.2}, bends {:.1} px, {known} pieces, old line {further_out:.0} px further out",
+                        p.width,
+                        p.goes_on,
+                        most - middle,
+                    )
+                }
+                None if has_edge[i] => "NOT MEASURED".to_string(),
+                None => String::new(),
+            };
+            say(format!(
+                "  {name:6} {how}, on {:.0} %, beyond {:.0} %, cut {from_border:.0} px; {measured}; white left {:.0} %",
+                e.support * 100.0,
+                e.outside * 100.0,
+                left[i] * 100.0
+            ));
+            let row = colour_row(&scan, theta, &finished, i, unit, has_edge[i]);
+            say(format!("         colours {row}"));
+            if let Some(p) = &exact_course(&exact.sides[i]) {
+                say(format!("         course {p}"));
+            }
         }
     }
     Print {
-        cx: (w / 2.0 + cs * dx - sn * dy) / w,
-        cy: (h / 2.0 + sn * dx + cs * dy) / h,
-        w: fw.max(4.0) / w,
-        h: fh.max(4.0) / h,
-        angle,
+        cx: 0.5 + (cs * dx - sn * dy) / scan.w,
+        cy: 0.5 + (sn * dx + cs * dy) / scan.h,
+        w: fw.max(4.0) / scan.w,
+        h: fh.max(4.0) / scan.h,
+        angle: theta.to_degrees(),
         confidence,
         found,
         clean: false,

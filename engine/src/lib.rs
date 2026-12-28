@@ -8,6 +8,7 @@
 use image::{imageops::FilterType, DynamicImage, GenericImageView};
 use serde::{Deserialize, Serialize};
 
+mod edges;
 mod print;
 
 /// What kind of scan to expect.
@@ -853,10 +854,19 @@ fn best_angle(g: &Gray, max_deg: f32) -> f32 {
 }
 
 pub fn detect(img: &DynamicImage, opts: &Options) -> Detection {
+    detect_with_report(img, opts, None)
+}
+
+/// Like `detect`, and writes what was measured on a print into `report`.
+pub fn detect_with_report(
+    img: &DynamicImage,
+    opts: &Options,
+    report: Option<&mut String>,
+) -> Detection {
     if opts.mode == Mode::Film {
         return detect_gray(&to_gray(img, opts.analysis_size), opts);
     }
-    let p = print::detect(img, opts.margin, opts.paper_border);
+    let p = print::detect(img, opts.margin, opts.paper_border, report);
     Detection {
         kind: Mode::Print,
         clean: p.clean,

@@ -1,4 +1,4 @@
-use autocrop::{detect, overlay, Detection, Options};
+use autocrop::{detect_with_report, overlay, Detection, Options};
 use clap::{Parser, Subcommand};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,10 @@ enum Cmd {
         /// Optional folder for overlay PNGs showing each detection.
         #[arg(long)]
         debug_dir: Option<PathBuf>,
+        /// Prints: also write what was measured on every image into this text file. Images appear
+        /// under their ids; the file contains numbers and colours, no paths.
+        #[arg(long)]
+        report: Option<PathBuf>,
         /// Number of worker threads (default: one per core, at most 8).
         #[arg(long)]
         threads: Option<usize>,
@@ -59,6 +63,8 @@ struct Entry {
     error: Option<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     detection: Option<Detection>,
+    #[serde(skip)]
+    report: Option<String>,
 }
 
 fn main() {
@@ -67,9 +73,16 @@ fn main() {
         manifest,
         out,
         debug_dir,
+        report,
         threads,
     } = cli.cmd;
-    if let Err(e) = run(&manifest, &out, debug_dir.as_deref(), threads) {
+    if let Err(e) = run(
+        &manifest,
+        &out,
+        debug_dir.as_deref(),
+        report.as_deref(),
+        threads,
+    ) {
         eprintln!("autocrop: {e}");
         std::process::exit(1);
     }
@@ -93,10 +106,11 @@ fn open(path: &Path) -> Result<impl ImageDecoder, String> {
 
 /// Analyses one image. A failure (unreadable file, or a bug that panics) only affects
 /// this image: it becomes an error entry and the rest of the batch carries on.
-fn process(item: &Item, opts: &Options, debug: Option<&Path>) -> Entry {
+fn process(item: &Item, opts: &Options, debug: Option<&Path>, report: bool) -> Entry {
     let fail = |msg: String| Entry {
         id: item.id.clone(),
         ok: false,
+        report: report.then(|| format!("{}\nnot analysed: {msg}\n", item.id)),
         error: Some(msg),
         detection: None,
     };
@@ -113,17 +127,29 @@ fn process(item: &Item, opts: &Options, debug: Option<&Path>) -> Entry {
         Err(e) => return fail(e),
     };
     match catch_unwind(AssertUnwindSafe(|| {
-        let d = detect(&img, opts);
+        let mut text = String::new();
+        let d = detect_with_report(&img, opts, report.then_some(&mut text));
         if let Some(dir) = debug {
             let name = format!("{}.png", item.id.replace(['/', '\\'], "_"));
             let _ = overlay(&img, opts, &d).save(dir.join(name));
         }
-        d
+        (d, text)
     })) {
-        Ok(d) => Entry {
+        Ok((d, text)) => Entry {
             id: item.id.clone(),
             ok: true,
             error: None,
+            report: report.then(|| {
+                format!(
+                    "{}\n{} x {} px, {:?}, confidence {:.2}{}\n{text}",
+                    item.id,
+                    img.width(),
+                    img.height(),
+                    img.color(),
+                    d.confidence,
+                    if d.clean { ", no white edge" } else { "" },
+                )
+            }),
             detection: Some(d),
         },
         Err(_) => fail("detection failed unexpectedly on this image".to_string()),
@@ -134,6 +160,7 @@ fn run(
     manifest: &Path,
     out: &Path,
     debug: Option<&Path>,
+    report: Option<&Path>,
     threads: Option<usize>,
 ) -> Result<(), String> {
     let text = std::fs::read_to_string(manifest).map_err(|e| format!("reading manifest: {e}"))?;
@@ -160,7 +187,7 @@ fn run(
                 if i >= n {
                     break;
                 }
-                let entry = process(&m.images[i], &m.options, debug);
+                let entry = process(&m.images[i], &m.options, debug, report.is_some());
                 if let Ok(mut r) = results.lock() {
                     r[i] = Some(entry);
                 }
@@ -179,9 +206,14 @@ fn run(
                 ok: false,
                 error: Some("not processed".to_string()),
                 detection: None,
+                report: None,
             })
         })
         .collect();
+    if let Some(path) = report {
+        let text: Vec<&str> = results.iter().filter_map(|e| e.report.as_deref()).collect();
+        std::fs::write(path, text.join("\n")).map_err(|e| format!("writing report: {e}"))?;
+    }
     let json = serde_json::to_string_pretty(&Output { results }).map_err(|e| e.to_string())?;
     std::fs::write(out, json).map_err(|e| format!("writing output: {e}"))
 }
