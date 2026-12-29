@@ -159,9 +159,10 @@ classic image processing: no AI, no cloud.
 
 *Prints and scanner scans:* the program reads the scan file itself if it is a JPEG, TIFF or PNG; of
 other files Lightroom renders a small preview. It measures the white along the edge of the scan,
-follows it inwards until the picture starts, and lays a straight line along each side. The lines
-give the tilt and the crop. Then it measures every side again in the full-size scan, so that the crop
-starts right behind blur and shadow, and checks whether any white is left in the finished crop.
+follows it inwards until the picture starts, and lays a straight line along each side. Then it measures
+every side again in the full-size scan, so that the crop starts right behind blur and shadow. The crop is
+laid inside all four sides, at the tilt that costs the least of the picture. At the end the program checks
+whether any white is left in the finished crop.
 
 *Film:* Lightroom renders a small preview of each photo. The program looks for the straight edges of
 the picture frame and, on 35 mm film, for the two rows of sprocket holes, whose fixed spacing tells
@@ -212,6 +213,10 @@ the white of the scanner, a dark picture edge against the film rim, or a side th
 out from the others. Or some white is still in the crop, for example at a bent corner. The crop is
 usually still close.
 
+Prints with uneven sides are tagged as well, if the sides differ by more than 1°. The crop is a straight
+rectangle and cuts off a good part of such a picture. If you would rather keep the uneven sides, use
+*Reset crop on selected photos* or draw the crop by hand.
+
 ## Troubleshooting
 
 **Almost every crop is wrong.** Check the *scan type* in the settings first: scans with only white
@@ -249,6 +254,9 @@ follow all four sides exactly.
 **White stays along a whole side of a print.** Versions up to 0.3.0.17 did not see the edge where the
 white is much darker on one side than elsewhere in the scan. Install version 0.3.0.18 or later.
 
+**A white triangle stays along one side of a print.** The sides of the print are not parallel. Install
+version 0.3.0.19 or later.
+
 **Log file.** The plug-in writes `AutoCrop.log` to Lightroom's log folder:
 
 - Windows: `%LOCALAPPDATA%\Adobe\Lightroom\Logs\LrClassicLogs\`
@@ -270,14 +278,18 @@ Be aware of these before you run it on a big batch:
 
 **Prints and scanner scans**
 
-- Prints have been tried on one batch of 57 real scans, and all crops were right. Of 520 simulated scans with harder cases, 510 were cropped correctly and 8 of the other 10 were
-  tagged. Other scanners and photos may do worse.
+- Prints have been tried on one batch of 57 real scans (with version 0.3.0.18), and all crops were right.
+  Of 520 simulated scans with harder cases, 509 were cropped correctly and 8 of the other 11 were tagged.
+  Other scanners and photos may do worse.
+- **Prints with uneven sides** lose a wedge of the picture at some sides, because the crop is straight. If
+  the sides differ by more than 1°, the photo is tagged. If they differ by more than about 3.5°, some
+  white can be left.
 - **One picture per scan.** With several prints on one scan the crop goes round all of them.
 - **Only white or light grey is removed.** A black background (open scanner lid) or a black scanner
   edge counts as part of the picture, and such a scan is left as it is.
 - **Very pale skies** that run into the white can be cut off, because there is no edge to see. Most
   of these photos are tagged, but not all.
-- **Printed lines or bands within the outer 1.5 % of the picture** are difficult: 85 of 96 such scans were
+- **Printed lines or bands within the outer 1.5 % of the picture** are difficult: 89 of 96 such scans were
   correct, the others lost a line or kept a trace of the edge without a tag.
 - Prints may be tilted by up to about 10 degrees.
 - White narrower than about 0.3 % of the scan's longer side can stay, and prints with rounded

@@ -5,6 +5,24 @@ Plug-in Manager. It is raised with every change. Versions up to 0.2.0.15 are tho
 [original project](https://github.com/agiagoulas/film-scan-autocrop-lightroom); from 0.3.0.16 on they
 belong to this fork.
 
+## 0.3.0.19
+
+Prints and scanner scans; film detection is unchanged. Checked with simulated scans and with a scan
+rebuilt from a screenshot of the sample, not yet with the scan itself.
+
+- **Fixed: a white triangle could stay along one side of prints whose sides are not parallel**, and the
+  photo got no tag ([#3](../../issues/3), sample 433). Old prints were often trimmed by hand. The tilt
+  followed the sides that agree with each other and ignored the others, and a line of the crop could not go
+  deep enough for a wedge. Now every side is measured along its own line, and the crop is laid inside all
+  four of them, at the tilt that costs the least of the picture.
+- **Photos with strongly uneven sides are tagged.** If the sides differ by more than 1°, the photo is
+  cropped and gets the keyword *AutoCrop: check*. A straight crop costs a good part of the picture there,
+  and it can be better to keep the uneven sides.
+- Curved cuts are followed up to the corners.
+- The check of the finished crop also notices white that is darker in the shadow of the print.
+- Prints with parallel sides are cropped as before. Their tilt can change by a few hundredths of a degree.
+- Engine: `--report` shows the tilt of every side and how many pixels of the picture are given up there.
+
 ## 0.3.0.18
 
 Prints and scanner scans; film detection is unchanged. Both problems come from a first batch of real
