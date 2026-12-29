@@ -8,8 +8,8 @@ belong to this fork.
 ## 0.3.0.18
 
 Prints and scanner scans; film detection is unchanged. Both problems come from a first batch of real
-800 dpi scans ([#2](../../issues/2)). The fixes were checked with simulated scans modelled on that batch
-and with screenshot strips from it, not yet with the scans themselves.
+800 dpi scans ([#2](../../issues/2)). Checked with the 57 scans of that batch in Lightroom Classic 15.0 on
+Windows: all crops are right, no side has white left, and one photo is tagged for a check.
 
 - **Fixed: white could stay along a whole side, and the photo got no tag** (samples 617 and 632). The
   detector expected one tone of white in the whole scan. Next to a dark print, or where little white is

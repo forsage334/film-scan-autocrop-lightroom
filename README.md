@@ -16,10 +16,9 @@ It works with two kinds of scans:
 > Windows. The film detection is unchanged. Please report problems with the new parts
 > [here](../../issues), not to the original project.
 >
-> **Beta.** Tried in Lightroom Classic 15.0 on Windows with a first batch of real scans of prints:
-> cropping and tagging work, and the white that stayed on some of them is what version 0.3.0.18 is about.
-> Film scans in this fork, macOS and other Lightroom versions have only been tested with a simulated
-> Lightroom. Try it on a few photos first.
+> **Beta.** Tried in Lightroom Classic 15.0 on Windows with a batch of 57 real scans of prints: all of
+> them were cropped correctly. Film scans in this fork, macOS and other Lightroom versions have only been
+> tested with a simulated Lightroom. Try it on a few photos first.
 
 ## Examples
 
@@ -271,8 +270,9 @@ Be aware of these before you run it on a big batch:
 
 **Prints and scanner scans**
 
-- Measured on simulated scans only. Of 520 modelled on real 800 dpi scans, 510 were cropped correctly
-  and 8 of the other 10 were tagged. Real scans may do worse.
+- Prints have been tried on one batch of 57 real scans, all from the same scanner, and all crops were
+  right. Of 520 simulated scans with harder cases, 510 were cropped correctly and 8 of the other 10 were
+  tagged. Other scanners and photos may do worse.
 - **One picture per scan.** With several prints on one scan the crop goes round all of them.
 - **Only white or light grey is removed.** A black background (open scanner lid) or a black scanner
   edge counts as part of the picture, and such a scan is left as it is.
