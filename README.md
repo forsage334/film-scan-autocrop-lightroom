@@ -270,8 +270,7 @@ Be aware of these before you run it on a big batch:
 
 **Prints and scanner scans**
 
-- Prints have been tried on one batch of 57 real scans, all from the same scanner, and all crops were
-  right. Of 520 simulated scans with harder cases, 510 were cropped correctly and 8 of the other 10 were
+- Prints have been tried on one batch of 57 real scans, and all crops were right. Of 520 simulated scans with harder cases, 510 were cropped correctly and 8 of the other 10 were
   tagged. Other scanners and photos may do worse.
 - **One picture per scan.** With several prints on one scan the crop goes round all of them.
 - **Only white or light grey is removed.** A black background (open scanner lid) or a black scanner

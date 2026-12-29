@@ -397,11 +397,11 @@ and taken off again, the photos are found again for *Restore*, and film mode get
 print and the film detector, which work differently, put the edges of these scans within 0.6 % of the
 picture of each other.
 
-A batch of 57 real prints (800 dpi, 48-bit TIFF, one scanner) showed the two problems of
+A batch of 57 real prints (800 dpi, 48-bit TIFF) showed the two problems of
 [#2](../../issues/2) with 0.3.0.17. With 0.3.0.18 all 57 crops are right. The numbers from `--report`: all
 228 sides measured, no white left on any of them, one photo tagged. The two sides that had stayed white
 were found by the line of changing colours only (step 6); the white is 0.82 to 0.84 bright there and 0.93
-in the rest of the scan. The three slivers were 8, 10 and 23 pixels wide.
+in the rest of the scan. At the three slivers the crop of 0.3.0.17 lay 8, 10 and 23 pixels too far out.
 
 What was tested outside Lightroom: CI runs the engine's own tests on Windows. The engine built there
 and a MinGW build were then run under Wine, with identical results, started by the plug-in's own Lua
@@ -417,8 +417,7 @@ for the unsigned exe. When it is confirmed, update the notes in the README (*Bet
 
 - In Lightroom itself only prints have been tried, on Windows (see above). Nothing in this fork has been
   tried on macOS yet.
-- The print detector was tuned on simulated scans and confirmed on one batch of 57 real ones from one
-  scanner. It handles one picture per scan, and only white or light grey around it.
+- The print detector was tuned on simulated scans and confirmed on one batch of 57 real ones. It handles one picture per scan, and only white or light grey around it.
 - No notarised macOS binary (no Apple Developer ID): the engine is ad-hoc signed, and the plug-in
   removes the download quarantine flag on first run.
 - The film detector was tested only on camera scans of 35 mm film from one setup; other formats and
