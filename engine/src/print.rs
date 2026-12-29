@@ -9,12 +9,14 @@
 //!  3. The tilt is the angle at which the outline points line up best, over all sides together.
 //!  4. Each side is the straight line with the most outline points on it and the fewest outside
 //!     it. Rays that start in the picture mean that the picture reaches the image border there:
-//!     such a side is the image border and there is nothing to remove.
+//!     such a side is the image border and there is nothing to remove. A side may lean against the
+//!     others: old prints were often trimmed by hand.
 //!  5. Sides that these steps cannot explain get a second look: the white next to a dark print can be
 //!     much darker than elsewhere in the scan, so a line along which the colours change counts too.
 //!  6. Optionally the print's own white paper border is taken off in the same way.
-//!  7. All sides are measured again in the scan itself, past blur and scanner shadow (`edges.rs`),
-//!     and the rectangle is fitted into the image, because Lightroom cannot crop outside it.
+//!  7. All sides are measured again in the scan itself, past blur and scanner shadow, and the largest
+//!     straight crop is laid inside them (`edges.rs`). It is fitted into the image, because Lightroom
+//!     cannot crop outside it.
 //!  8. The finished crop is checked for white that is left.
 
 use crate::edges::{self, Scan};
@@ -34,8 +36,14 @@ const SLIVER: f32 = 4.0;
 /// pale sky that dissolves into the white. In simulated scans 99 % of the edges of prints stay
 /// below 0.3, dissolving skies are at 0.5 to 1.1.
 const DISSOLVES: f32 = 0.5;
+/// Sides that differ by more than this many degrees: such a photo always gets a look. A straight
+/// crop costs a good part of the picture there, and it can be better to keep the uneven sides.
+const UNEVEN: f32 = 1.0;
 /// Share of the scan at each side in which the white is expected to end.
 const FAR: f32 = 0.12;
+/// How far a side may lean against the others, as a slope (3 degrees). Old prints were often
+/// trimmed by hand.
+const LEAN: f32 = 0.052;
 
 pub(crate) type Rgb = [f32; 3];
 
@@ -337,9 +345,15 @@ fn ray(
     Hit::None
 }
 
-fn rays(im: &Img, ok: Option<&[bool]>, side: Side, start: usize, white: &White) -> Vec<Hit> {
+fn rays(
+    im: &Img,
+    ok: Option<&[bool]>,
+    side: Side,
+    start: impl Fn(usize) -> f32,
+    white: &White,
+) -> Vec<Hit> {
     (0..side.len(im))
-        .map(|a| ray(im, ok, side, a, start, white))
+        .map(|a| ray(im, ok, side, a, start(a).max(0.0) as usize, white))
         .collect()
 }
 
@@ -460,8 +474,10 @@ fn tilt(pts: &[Vec<(f32, f32)>; 4]) -> f32 {
 /// One side of the picture in the straightened image.
 #[derive(Clone, Copy, Debug)]
 struct Edge {
-    /// Depth from the image side.
+    /// Depth from the image side, at the middle of the image.
     depth: f32,
+    /// Change of the depth along the side: it leans against the tilt the sides have in common.
+    slope: f32,
     /// Share of the side that supports it (0..1).
     support: f32,
     /// Share of the side where the picture continues outside the line.
@@ -470,6 +486,30 @@ struct Edge {
     open: bool,
     /// Share of the side where white was seen to end on the line.
     seen: f32,
+}
+
+impl Edge {
+    const NONE: Edge = Edge {
+        depth: 0.0,
+        slope: 0.0,
+        support: 0.0,
+        outside: 0.0,
+        open: false,
+        seen: 0.0,
+    };
+
+    /// The same line a few pixels deeper.
+    fn deeper(&self, d: f32) -> Edge {
+        Edge {
+            depth: self.depth + d,
+            ..*self
+        }
+    }
+
+    /// Depth at the ray `a` of `n`.
+    fn at(&self, a: usize, n: usize) -> f32 {
+        self.depth + self.slope * (a as f32 + 0.5 - n as f32 / 2.0)
+    }
 }
 
 /// First existing pixel of every ray (the straightened image has empty corners).
@@ -486,8 +526,105 @@ fn first_px(im: &Img, ok: &[bool], side: Side) -> Vec<f32> {
         .collect()
 }
 
-/// Finds the line of one side from its rays, looking at the rays `lo..hi` only.
-fn fit_side(hits: &[Hit], first: &[f32], lo: usize, hi: usize) -> Edge {
+/// Finds the line of one side from its rays, looking at the rays `lo..hi` only. If no level line
+/// explains the side, it may lean.
+fn fit_side(hits: &[Hit], first: &[f32], lo: usize, hi: usize, far: f32) -> Edge {
+    let level = fit_level(hits, first, lo, hi);
+    if level.support - 1.2 * level.outside >= 0.7 {
+        return level;
+    }
+    match fit_leaning(hits, first, lo, hi, far) {
+        Some(e)
+            if e.support >= 0.6
+                && e.support - 1.2 * e.outside >= level.support - 1.2 * level.outside + 0.15 =>
+        {
+            e
+        }
+        _ => level,
+    }
+}
+
+/// The line with the most outline points on it, at any slope up to `LEAN`. Both ends have to lie
+/// within `far` of the image side: a straight line deeper in the picture is a horizon or a wall.
+fn fit_leaning(hits: &[Hit], first: &[f32], lo: usize, hi: usize, far: f32) -> Option<Edge> {
+    let n = hits.len();
+    let hi = hi.min(n).max(lo + 1);
+    let x = |a: usize| a as f32 + 0.5 - n as f32 / 2.0;
+    let pts: Vec<(f32, f32)> = (lo..hi)
+        .filter_map(|a| match hits[a] {
+            Hit::At(d) => Some((x(a), d)),
+            _ => None,
+        })
+        .collect();
+    let all = (hi - lo) as f32;
+    if (pts.len() as f32) < 0.5 * all {
+        return None;
+    }
+    // so fine that a line from end to end stays within its tolerance
+    let grid = 2.0 / all;
+    let steps = (LEAN / grid) as i32;
+    let mut best = (0usize, 0.0f32, 0.0f32); // points, slope, depth
+    let mut off: Vec<f32> = Vec::with_capacity(pts.len());
+    for k in -steps..=steps {
+        let slope = k as f32 * grid;
+        off.clear();
+        off.extend(pts.iter().map(|p| p.1 - slope * p.0));
+        off.sort_unstable_by(|a, b| a.total_cmp(b));
+        let mut j = 0;
+        for i in 0..off.len() {
+            while j < off.len() && off[j] <= off[i] + 3.2 {
+                j += 1;
+            }
+            if j - i > best.0 {
+                best = (j - i, slope, off[i] + 1.6);
+            }
+        }
+    }
+    let (_, mut slope, mut depth) = best;
+    for _ in 0..3 {
+        let on: Vec<&(f32, f32)> = pts
+            .iter()
+            .filter(|p| (p.1 - slope * p.0 - depth).abs() <= 1.8)
+            .collect();
+        if on.len() < 25 {
+            return None;
+        }
+        let m = on.len() as f32;
+        let (ma, md) = (
+            on.iter().map(|p| p.0).sum::<f32>() / m,
+            on.iter().map(|p| p.1).sum::<f32>() / m,
+        );
+        let sad: f32 = on.iter().map(|p| (p.0 - ma) * (p.1 - md)).sum();
+        let saa: f32 = on.iter().map(|p| (p.0 - ma).powi(2)).sum();
+        slope = sad / saa.max(1.0);
+        depth = md - slope * ma;
+    }
+    let line = |a: usize| depth + slope * x(a);
+    let deepest = line(lo).max(line(hi - 1));
+    if slope.abs() > LEAN || deepest > far {
+        return None;
+    }
+    let (mut on, mut out) = (0.0, 0.0);
+    for a in lo..hi {
+        match hits[a] {
+            Hit::At(d) if (d - line(a)).abs() <= 1.6 => on += 1.0,
+            Hit::At(d) if d < line(a) => out += 1.0,
+            Hit::Border if line(a) > first[a] + 2.5 => out += 1.0,
+            _ => {}
+        }
+    }
+    Some(Edge {
+        depth,
+        slope,
+        support: on / all,
+        outside: out / all,
+        open: false,
+        seen: on / all,
+    })
+}
+
+/// The best line at the tilt the sides have in common.
+fn fit_level(hits: &[Hit], first: &[f32], lo: usize, hi: usize) -> Edge {
     let hi = hi.min(hits.len()).max(lo + 1);
     let n = (hi - lo) as f32;
     let score = |line: f32| -> (f32, f32) {
@@ -552,6 +689,7 @@ fn fit_side(hits: &[Hit], first: &[f32], lo: usize, hi: usize) -> Edge {
             // The picture reaches the border; the white next to it is part of the picture.
             return Edge {
                 depth: border_first,
+                slope: 0.0,
                 support: touching.max(0.6),
                 outside: 0.0,
                 open: true,
@@ -565,6 +703,7 @@ fn fit_side(hits: &[Hit], first: &[f32], lo: usize, hi: usize) -> Edge {
         };
         return Edge {
             depth: line,
+            slope: 0.0,
             support: 0.0,
             outside: 0.0,
             open: false,
@@ -580,6 +719,7 @@ fn fit_side(hits: &[Hit], first: &[f32], lo: usize, hi: usize) -> Edge {
     let open = line <= border_first + 0.01 || own.len() < 6;
     Edge {
         depth: if open { line } else { median(&mut own) },
+        slope: 0.0,
         support: on,
         outside: out,
         open,
@@ -602,13 +742,7 @@ fn rect_of(im: &Img, e: &[Edge; 4]) -> Rect {
 fn fit_all(im: &Img, ok: &[bool], hits: &[Vec<Hit>; 4], start: Rect) -> [Edge; 4] {
     let first: Vec<Vec<f32>> = SIDES.iter().map(|s| first_px(im, ok, *s)).collect();
     let mut rect = start;
-    let mut edges = [Edge {
-        depth: 0.0,
-        support: 0.0,
-        outside: 0.0,
-        open: false,
-        seen: 0.0,
-    }; 4];
+    let mut edges = [Edge::NONE; 4];
     // The span of a side is given by its neighbours, so go round a few times.
     for _ in 0..3 {
         for (i, side) in SIDES.iter().enumerate() {
@@ -620,7 +754,8 @@ fn fit_all(im: &Img, ok: &[bool], hits: &[Vec<Hit>; 4], start: Rect) -> [Edge; 4
             let pad = 0.015 * (hi - lo) + 2.0;
             let lo = (lo + pad).max(0.0) as usize;
             let hi = ((hi - pad).max(lo as f32 + 8.0) as usize).min(side.len(im));
-            edges[i] = fit_side(&hits[i], &first[i], lo.min(hi.saturating_sub(8)), hi);
+            let far = FAR * side.depth(im) as f32;
+            edges[i] = fit_side(&hits[i], &first[i], lo.min(hi.saturating_sub(8)), hi, far);
         }
         rect = rect_of(im, &edges);
         if rect.2 - rect.0 < 16.0 || rect.3 - rect.1 < 16.0 {
@@ -630,10 +765,9 @@ fn fit_all(im: &Img, ok: &[bool], hits: &[Vec<Hit>; 4], start: Rect) -> [Edge; 4
     edges
 }
 
-/// Colours along a side at depth `d` (from the image side), over the middle of the rectangle.
-fn band(im: &Img, ok: &[bool], side: Side, rect: Rect, d: f32) -> Vec<Rgb> {
-    let d = d.max(0.0) as usize;
-    if d >= side.depth(im) {
+/// Colours along a line, over the middle of the rectangle.
+fn band(im: &Img, ok: &[bool], side: Side, rect: Rect, line: Edge) -> Vec<Rgb> {
+    if line.depth.max(0.0) as usize >= side.depth(im) {
         return Vec::new();
     }
     let (lo, hi) = if side.vertical() {
@@ -646,6 +780,10 @@ fn band(im: &Img, ok: &[bool], side: Side, rect: Rect, d: f32) -> Vec<Rgb> {
     let hi = ((hi - pad).max(0.0) as usize).min(side.len(im));
     (lo..hi)
         .filter_map(|a| {
+            let d = line.at(a, side.len(im)).max(0.0) as usize;
+            if d >= side.depth(im) {
+                return None;
+            }
             let (x, y) = side.px(im, a, d);
             ok[y * im.w + x].then(|| *im.at(x, y))
         })
@@ -675,7 +813,7 @@ fn paper_border(
     for (i, side) in SIDES.iter().enumerate() {
         let mut v = Vec::new();
         for step in [3.0f32, 5.0, 7.0, 9.0, 12.0, 15.0, 18.0] {
-            let px = band(im, ok, *side, rect, edges[i].depth + step);
+            let px = band(im, ok, *side, rect, edges[i].deeper(step));
             if px.len() < 20 {
                 continue;
             }
@@ -703,7 +841,7 @@ fn paper_border(
             [4.0f32, 6.0, 8.0]
                 .iter()
                 .filter(|back| !edges[i].open && edges[i].depth > **back + 1.0)
-                .map(|back| band(im, ok, *side, rect, edges[i].depth - back))
+                .map(|back| band(im, ok, *side, rect, edges[i].deeper(-back)))
                 .filter(|px| px.len() >= 20)
                 .map(|px| uniformity(&px))
                 .filter(|(_, dev)| *dev <= 0.035)
@@ -737,8 +875,8 @@ fn paper_border(
     let mut hits: [Vec<Hit>; 4] = Default::default();
     for (i, side) in SIDES.iter().enumerate() {
         if let Some(step) = starts[i] {
-            let from = (edges[i].depth + step).max(0.0) as usize;
-            hits[i] = rays(im, Some(ok), *side, from, &white);
+            let from = edges[i].deeper(step);
+            hits[i] = rays(im, Some(ok), *side, |a| from.at(a, side.len(im)), &white);
         }
     }
     let mut inner = *edges;
@@ -754,8 +892,12 @@ fn paper_border(
             let pad = 0.03 * (hi - lo) + 2.0;
             let lo = (lo + pad).max(0.0) as usize;
             let hi = ((hi - pad).max(lo as f32 + 8.0) as usize).min(side.len(im));
-            let first = vec![edges[i].depth + step; side.len(im)];
-            inner[i] = fit_side(&hits[i], &first, lo.min(hi.saturating_sub(8)), hi);
+            let from = edges[i].deeper(step);
+            let first: Vec<f32> = (0..side.len(im))
+                .map(|a| from.at(a, side.len(im)))
+                .collect();
+            let far = 0.35 * side.depth(im) as f32;
+            inner[i] = fit_side(&hits[i], &first, lo.min(hi.saturating_sub(8)), hi, far);
         }
         r = rect_of(im, &inner);
         if r.2 - r.0 < 16.0 || r.3 - r.1 < 16.0 {
@@ -799,7 +941,9 @@ fn paper_border(
 /// A line on which the colour changes in the same way along most of a side.
 #[derive(Clone, Copy, Debug)]
 struct Common {
+    /// At the middle of the image.
     depth: f32,
+    slope: f32,
     /// Share of the side where it changes.
     share: f32,
     /// Typical size of the change.
@@ -815,8 +959,41 @@ pub(crate) fn whitish(c: &Rgb) -> bool {
 /// white next to a print can be a good deal darker on one side than on the others (narrow gap,
 /// dark picture, shadow of the lid), and a pale sky can be nearly as light as the white. What
 /// gives the edge away in both cases: from the white inwards it is the first place where the
-/// colour changes in the same way along most of the side.
+/// colour changes in the same way along most of the side. The side may lean; that is only looked
+/// into when no level line is clear.
 fn common_line(im: &Img, ok: &[bool], side: Side, rect: Rect) -> Option<Common> {
+    let mut best = common_line_at(im, ok, side, rect, 0.0, 1);
+    if best.is_some_and(|b| b.step >= 0.15) {
+        return best;
+    }
+    // the change is sharpest where the line runs along the edge
+    let mut wanted = best.map_or(0.0, |b| 1.4 * b.step);
+    let mut slope = None;
+    for k in 1..=15 {
+        for lean in [-1.0f32, 1.0].map(|s| s * k as f32 * LEAN / 15.0) {
+            if let Some(c) = common_line_at(im, ok, side, rect, lean, 4) {
+                if c.step > wanted {
+                    wanted = c.step;
+                    slope = Some(lean);
+                }
+            }
+        }
+    }
+    if let Some(line) = slope.and_then(|l| common_line_at(im, ok, side, rect, l, 1)) {
+        best = Some(line);
+    }
+    best
+}
+
+/// The same for one slope, looking at every `every`th ray.
+fn common_line_at(
+    im: &Img,
+    ok: &[bool],
+    side: Side,
+    rect: Rect,
+    slope: f32,
+    every: usize,
+) -> Option<Common> {
     let (lo, hi) = if side.vertical() {
         (rect.1, rect.3)
     } else {
@@ -830,10 +1007,19 @@ fn common_line(im: &Img, ok: &[bool], side: Side, rect: Rect) -> Option<Common> 
     }
     let far = (FAR * side.depth(im) as f32) as usize;
     // colours averaged over a few pixels along the side, against noise and dust
+    let line = Edge {
+        slope,
+        ..Edge::NONE
+    };
     let row = |d: usize| -> Vec<Option<Rgb>> {
         let raw: Vec<Option<Rgb>> = (lo..hi)
+            .step_by(every)
             .map(|a| {
-                let (x, y) = side.px(im, a, d);
+                let d = line.at(a, side.len(im)) + d as f32;
+                if d < 0.0 || d as usize >= side.depth(im) {
+                    return None;
+                }
+                let (x, y) = side.px(im, a, d as usize);
                 ok[y * im.w + x].then(|| *im.at(x, y))
             })
             .collect();
@@ -851,7 +1037,7 @@ fn common_line(im: &Img, ok: &[bool], side: Side, rect: Rect) -> Option<Common> 
             .collect()
     };
     let rows: Vec<Vec<Option<Rgb>>> = (0..(far + 8).min(side.depth(im))).map(row).collect();
-    let n = (hi - lo) as f32;
+    let n = (hi - lo).div_ceil(every) as f32;
     // Is it still the white at this depth? Whitish and smooth along the side.
     let white = |d: usize| -> bool {
         let r = &rows[d];
@@ -860,7 +1046,7 @@ fn common_line(im: &Img, ok: &[bool], side: Side, rect: Rect) -> Option<Common> 
         for (i, c) in r.iter().enumerate() {
             let Some(c) = c else { continue };
             there += 1.0;
-            let next = r.get(i + 14).copied().flatten().unwrap_or(*c);
+            let next = r.get(i + 14 / every).copied().flatten().unwrap_or(*c);
             if whitish(c) && diff(c, &next) <= 0.03 {
                 good += 1.0;
             }
@@ -899,6 +1085,7 @@ fn common_line(im: &Img, ok: &[bool], side: Side, rect: Rect) -> Option<Common> 
         if same >= 0.75 && best.is_none_or(|b| step > b.step) {
             best = Some(Common {
                 depth: d as f32 + 0.5,
+                slope,
                 share: same,
                 step,
             });
@@ -917,7 +1104,7 @@ fn settle(im: &Img, ok: &[bool], side: Side, edge: &Edge, rect: Rect, white: &[R
     };
     let limit = (0.015 * size).clamp(3.0, 18.0) as usize;
     let bands: Vec<Vec<Rgb>> = (0..limit + 5)
-        .map(|k| band(im, ok, side, rect, edge.depth + k as f32))
+        .map(|k| band(im, ok, side, rect, edge.deeper(k as f32)))
         .collect();
     if bands.iter().any(|b| b.len() < 20) {
         return edge.depth;
@@ -978,8 +1165,8 @@ fn settle(im: &Img, ok: &[bool], side: Side, edge: &Edge, rect: Rect, white: &[R
 /// The white fades into the picture here instead of ending at an edge. The edge of a print is
 /// sharp; a pale sky that dissolves into the white is not, and the line found is only where the
 /// sky gets dark enough.
-fn fades(im: &Img, ok: &[bool], side: Side, depth: f32, rect: Rect) -> bool {
-    let at = |d: f32| -> Vec<Rgb> { band(im, ok, side, rect, depth + d) };
+fn fades(im: &Img, ok: &[bool], side: Side, edge: &Edge, rect: Rect) -> bool {
+    let at = |d: f32| -> Vec<Rgb> { band(im, ok, side, rect, edge.deeper(d)) };
     let (out, near, far) = (at(-4.0), at(5.0), at(26.0));
     let n = out.len().min(near.len()).min(far.len());
     if n < 20 {
@@ -1125,6 +1312,7 @@ impl Found {
                 self.common[i] = Some(line);
                 self.edges[i] = Edge {
                     depth: line.depth,
+                    slope: line.slope,
                     support: line.share,
                     outside: 0.0,
                     open: false,
@@ -1163,7 +1351,7 @@ impl Found {
     fn thin_white(&self, i: usize) -> bool {
         let rect = rect_of(&self.st, &self.edges);
         [0.0f32, 1.0].iter().all(|d| {
-            let v = band(&self.st, &self.ok, SIDES[i], rect, *d);
+            let v = band(&self.st, &self.ok, SIDES[i], rect, Edge::NONE.deeper(*d));
             v.len() >= 20 && uniformity(&v).1 <= 0.012
         })
     }
@@ -1192,7 +1380,7 @@ impl Found {
 fn find(im: &Img, white: &White) -> Found {
     let at = |angle: f32| -> Found {
         let (st, ok) = im.straighten(angle.to_radians());
-        let hits: [Vec<Hit>; 4] = SIDES.map(|s| rays(&st, Some(&ok), s, 0, white));
+        let hits: [Vec<Hit>; 4] = SIDES.map(|s| rays(&st, Some(&ok), s, |_| 0.0, white));
         let edges = fit_all(&st, &ok, &hits, (0.0, 0.0, im.w as f32, im.h as f32));
         Found {
             angle,
@@ -1202,7 +1390,7 @@ fn find(im: &Img, white: &White) -> Found {
             common: [None; 4],
         }
     };
-    let hits: [Vec<Hit>; 4] = SIDES.map(|s| rays(im, None, s, 0, white));
+    let hits: [Vec<Hit>; 4] = SIDES.map(|s| rays(im, None, s, |_| 0.0, white));
     let f = at(tilt(&outline(im, &hits)));
     // A tilt is only believed when it comes from at least one clear edge. Without one, what
     // looked like an outline is picture content (a pale sky, say): do not turn the picture.
@@ -1326,7 +1514,13 @@ pub fn detect(
         (rect0.2 - w / 2.0) * kx,
         (rect0.3 - h / 2.0) * ky,
     ];
-    let exact = edges::place(&scan, theta, rough, has_edge, unit);
+    let exact = edges::place(
+        &scan,
+        theta,
+        std::array::from_fn(|i| edges::Line::leaning(i, theta, rough[i], final_edges[i].slope)),
+        has_edge,
+        unit,
+    );
     let theta = exact.theta;
     let mut l = exact.lines;
     for i in 0..4 {
@@ -1390,12 +1584,27 @@ pub fn detect(
         let soft = !edges[i].open
             && match &exact.sides[i] {
                 Some(p) => p.goes_on > DISSOLVES,
-                None => fades(&st, &ok, SIDES[i], edges[i].depth, outer),
+                None => fades(&st, &ok, SIDES[i], &edges[i], outer),
             };
         if soft {
             doubts.push(format!("{name}: the white dissolves into the picture"));
             confidence = confidence.min(0.45);
         }
+    }
+    // How far the sides are from a rectangle: the largest difference between two of them.
+    let tilts: Vec<f32> = exact
+        .sides
+        .iter()
+        .flatten()
+        .map(|p| p.tilt.to_degrees())
+        .collect();
+    let uneven = tilts.iter().fold(f32::MIN, |a, b| a.max(*b))
+        - tilts.iter().fold(f32::MAX, |a, b| a.min(*b));
+    if uneven > UNEVEN {
+        doubts.push(format!(
+            "the sides are uneven, they differ by {uneven:.1} degrees"
+        ));
+        confidence = confidence.min(0.45);
     }
     // The last word has the finished crop: is there still white in it?
     let finished = [
@@ -1464,12 +1673,6 @@ pub fn detect(
                 Some(c) => format!("common line, step {:.0}", c.step * 255.0),
                 None => "rays".to_string(),
             };
-            // where the method used up to 0.3.0.17 would have cut
-            let inwards = if i < 2 { 1.0 } else { -1.0 };
-            let size = if i % 2 == 0 { rw } else { rh };
-            let old = rough[i]
-                + inwards * ((settled[i].depth - final_edges[i].depth) * unit - margin * size);
-            let further_out = (finished[i] - old) * inwards;
             let measured = match &exact.sides[i] {
                 Some(p) => {
                     let mut c: Vec<f32> = p.side.course.iter().flatten().copied().collect();
@@ -1477,10 +1680,12 @@ pub fn detect(
                     let middle = median(&mut c);
                     let most = c.iter().fold(f32::MIN, |a, v| a.max(*v));
                     format!(
-                        "edge {:.1} px wide, behind it {:.2}, bends {:.1} px, {known} pieces, old line {further_out:.0} px further out",
+                        "edge {:.1} px wide, behind it {:.2}, tilt {:.2}, bends {:.1} px, {known} pieces, gives up {:.0} px",
                         p.width,
                         p.goes_on,
+                        p.tilt.to_degrees(),
                         most - middle,
+                        p.given,
                     )
                 }
                 None if has_edge[i] => "NOT MEASURED".to_string(),

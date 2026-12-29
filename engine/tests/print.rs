@@ -187,18 +187,35 @@ fn framed_scan(
     tone: f32,
 ) -> DynamicImage {
     let (wf, hf) = (w as f32, h as f32);
+    let bend = |t: f32| wave * (t * 0.0031).sin();
+    let edges = |px: f32, py: f32| {
+        [
+            px - 100.0 - bend(py),
+            py - 90.0 - bend(px + 500.0),
+            wf - 80.0 - px - bend(py + 900.0),
+            hf - 70.0 - py - bend(px + 1300.0),
+        ]
+    };
+    cut_scan(w, h, white, edges, sky, frame, tone)
+}
+
+/// The same with edges of any shape: `edges` gives the distance inside the left, top, right and
+/// bottom edge.
+fn cut_scan(
+    w: u32,
+    h: u32,
+    white: [f32; 4],
+    edges: impl Fn(f32, f32) -> [f32; 4],
+    sky: bool,
+    frame: f32,
+    tone: f32,
+) -> DynamicImage {
+    let hf = h as f32;
     let mut img = RgbImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let bend = |t: f32| wave * (t * 0.0031).sin();
-            // distance inside each edge: left, top, right, bottom
-            let d = [
-                px - 100.0 - bend(py),
-                py - 90.0 - bend(px + 500.0),
-                wf - 80.0 - px - bend(py + 900.0),
-                hf - 70.0 - py - bend(px + 1300.0),
-            ];
+            let d = edges(px, py);
             let near = (0..4).min_by(|&a, &b| d[a].total_cmp(&d[b])).unwrap();
             let inside = d[near];
             let n = 0.006 * hash(x as i32, y as i32);
@@ -309,6 +326,69 @@ fn printed_frame_is_not_a_shadow() {
                 "frame {frame} {tone}, side {i}: {cut} px, got {got:?}"
             );
         }
+    }
+}
+
+/// Edges of a print whose sides were cut at their own angles, in degrees clockwise: left, top, right
+/// and bottom. `curve` pixels are cut off in addition at both ends of the bottom.
+fn uneven(w: f32, h: f32, lean: [f32; 4], curve: f32) -> impl Fn(f32, f32) -> [f32; 4] {
+    let s = lean.map(|a| a.to_radians().tan());
+    move |x, y| {
+        let (u, v) = (x - w / 2.0, y - h / 2.0);
+        [
+            x - (170.0 - s[0] * v),
+            y - (150.0 + s[1] * u),
+            (w - 160.0 - s[2] * v) - x,
+            (h - 150.0 + s[3] * u) - curve * (u / (w / 2.0)).powi(2) - y,
+        ]
+    }
+}
+
+/// How far the border of the crop stays inside the edges at the worst place of each side.
+fn clearance(d: &Detection, w: f32, h: f32, edges: impl Fn(f32, f32) -> [f32; 4]) -> [f32; 4] {
+    let (s, c) = d.angle.to_radians().sin_cos();
+    let (hw, hh) = (d.w * w / 2.0, d.h * h / 2.0);
+    std::array::from_fn(|i| {
+        (0..=200)
+            .map(|k| {
+                let q = k as f32 / 100.0 - 1.0;
+                let (u, v) = [(-hw, q * hh), (q * hw, -hh), (hw, q * hh), (q * hw, hh)][i];
+                let (x, y) = (d.cx * w + c * u - s * v, d.cy * h + s * u + c * v);
+                edges(x, y).into_iter().fold(f32::MAX, f32::min)
+            })
+            .fold(f32::MAX, f32::min)
+    })
+}
+
+/// Sample 433: an old print, trimmed by hand, with sides that are not parallel. The crop used to
+/// follow two of them and left a white triangle at a third.
+#[test]
+fn uneven_sides_leave_no_white() {
+    let (w, h) = (4200u32, 2900u32);
+    let (wf, hf) = (w as f32, h as f32);
+    let white = [0.93, 0.92, 0.94, 0.95];
+    // leaning sides, curve, the tilt that costs the least, tag
+    for (lean, curve, best, tag) in [
+        ([0.56, 0.10, 0.59, -0.50], 0.0, 0.10, true),
+        ([-0.56, -0.10, -0.59, 0.50], 0.0, -0.10, true),
+        ([0.0, 0.0, 0.0, 0.8], 0.0, 0.0, false),
+        ([0.3, 0.3, -0.4, 0.3], 0.0, 0.3, false),
+        ([0.0, 0.0, 0.0, 0.0], 30.0, 0.0, false),
+        ([2.2, 0.0, 0.0, -1.2], 0.0, 0.0, true),
+    ] {
+        let img = cut_scan(w, h, white, uneven(wf, hf, lean, curve), false, 0.0, 0.0);
+        let mut report = String::new();
+        let d = autocrop::detect_with_report(&img, &print_mode(), Some(&mut report));
+        let free = clearance(&d, wf, hf, uneven(wf, hf, lean, curve));
+        let name = format!("{lean:?} {curve}: {free:?}\n{report}");
+        assert!((d.angle - best).abs() < 0.06, "tilt {} {name}", d.angle);
+        for side in free {
+            // behind blur and shadow, and no deeper than that
+            assert!((3.0..22.0).contains(&side), "{name}");
+        }
+        assert_eq!(d.confidence < 0.5, tag, "{name}");
+        assert_eq!(report.contains("CHECK the sides are uneven"), tag, "{name}");
+        assert!(d.confidence >= 0.35, "still cropped: {name}");
     }
 }
 

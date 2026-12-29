@@ -6,10 +6,12 @@
 //!  1. The side is cut into short pieces. In each piece the place where the colour is half way
 //!     between the white and the picture is looked up. Together the pieces show the course of the
 //!     edge: edges of prints are bowed and wavy, and an end can bend away.
-//!  2. The tilt is corrected so that the courses of all sides lie as level as possible.
+//!  2. The line is turned until it lies along the edge. Every side has its own tilt: prints that
+//!     were trimmed by hand are not rectangles.
 //!  3. All pieces laid on top of each other show how wide the edge is: blur, the soft shadow of the
 //!     paper, its cut edge. The edge is over where the picture looks like it does a little deeper.
-//!  4. The line goes where nearly all pieces are past their edge.
+//!  4. The crop is the largest rectangle that keeps nearly all pieces of all sides past their edge,
+//!     at the tilt that gives up the least of the picture.
 
 use crate::print::{chroma, diff, median, median_rgb, quantile, whitish, Rgb, Side, SIDES};
 use image::{DynamicImage, ImageBuffer, RgbImage};
@@ -30,6 +32,9 @@ const LOWER: f32 = 0.25;
 /// the brightness of the white. What is darker is picture: a printed frame, a door frame, a plain
 /// background. In the real scans seen so far shadows keep 85 % and more.
 const SHADOW: f32 = 0.60;
+/// On the way from the white (0) to the picture (1) the outermost pixels of the crop have to be
+/// this far.
+const ARRIVED: f32 = 0.75;
 /// A band that keeps its tone over this many units is not a shadow either.
 const FLAT: usize = 5;
 
@@ -106,15 +111,92 @@ fn point(side: Side, line: f32, along: f32, d: f32) -> (f32, f32) {
     }
 }
 
+/// A side by itself: its own tilt, and its distance from the centre of the scan in a system of
+/// coordinates that is turned by this tilt. The sides of a print need not be parallel.
+#[derive(Clone, Copy, Debug)]
+pub struct Line {
+    pub theta: f32,
+    pub at: f32,
+}
+
+impl Line {
+    /// Side `i` of a picture with the tilt `theta`, that gets deeper by `slope` along the side.
+    pub fn leaning(i: usize, theta: f32, at: f32, slope: f32) -> Line {
+        Line { theta, at }.turned(SIDES[i], 0.0, 0.0, turn(i, slope))
+    }
+
+    /// Place on the scan, from its centre.
+    fn place(&self, side: Side, along: f32, depth: f32) -> (f32, f32) {
+        let (u, v) = point(side, self.at, along, depth);
+        let (s, c) = self.theta.sin_cos();
+        (c * u - s * v, s * u + c * v)
+    }
+
+    /// The line through the place `along`, `depth` of this one, turned by `more`.
+    fn turned(&self, side: Side, along: f32, depth: f32, more: f32) -> Line {
+        let theta = self.theta + more;
+        Line {
+            theta,
+            at: seen(side, theta, self.place(side, along, depth)).1,
+        }
+    }
+}
+
+/// A place on the scan as (along, across) in the system of a side turned by `theta`.
+fn seen(side: Side, theta: f32, p: (f32, f32)) -> (f32, f32) {
+    let (s, c) = theta.sin_cos();
+    let (u, v) = (c * p.0 + s * p.1, -s * p.0 + c * p.1);
+    if side.vertical() {
+        (v, u)
+    } else {
+        (u, v)
+    }
+}
+
+/// Turn of a side that gets deeper by `slope` along its way (downwards, or to the right).
+fn turn(i: usize, slope: f32) -> f32 {
+    if i == 0 || i == 3 {
+        -slope.atan()
+    } else {
+        slope.atan()
+    }
+}
+
+/// Where the sides of the picture meet: a left or right side with a top or bottom one.
+fn corner(upright: &Line, level: &Line) -> (f32, f32) {
+    let (s1, c1) = upright.theta.sin_cos();
+    let (s2, c2) = level.theta.sin_cos();
+    let det = c1 * c2 + s1 * s2;
+    (
+        (upright.at * c2 - s1 * level.at) / det,
+        (c1 * level.at + s2 * upright.at) / det,
+    )
+}
+
+/// A side from corner to corner, in its own system.
+fn ends(i: usize, l: &[Line; 4]) -> (f32, f32) {
+    let (a, b) = if SIDES[i].vertical() {
+        (corner(&l[i], &l[1]), corner(&l[i], &l[3]))
+    } else {
+        (corner(&l[0], &l[i]), corner(&l[2], &l[i]))
+    };
+    let along = |p| seen(SIDES[i], l[i].theta, p).0;
+    (along(a), along(b))
+}
+
+/// Without the corners.
+fn inner((a, b): (f32, f32)) -> (f32, f32) {
+    let cut = 0.012 * (b - a);
+    (a + cut, b - cut)
+}
+
 /// Part of a side that is measured: without the corners.
 fn span(side: Side, l: &Lines) -> (f32, f32) {
-    let (a, b) = if side.vertical() {
+    inner(if side.vertical() {
         (l[1], l[3])
     } else {
         (l[0], l[2])
-    };
-    let cut = 0.012 * (b - a);
-    (a + cut, b - cut)
+    })
 }
 
 /// Colours across one side: `n` places along it, `m` depths.
@@ -230,70 +312,107 @@ impl Side1 {
     }
 }
 
-/// Step 1: the half-way place in every piece. `inner` is a depth that is surely in the picture.
+/// Step 1: the half-way place in one piece, looked for around the depth `near`. `inner` is how much
+/// deeper it is surely the picture.
+fn half_way(s: &Strip, p: usize, near: f32, unit: f32, inner: f32) -> Option<f32> {
+    let from = near - 7.0 * unit;
+    let steps = ((7.0 * unit + inner) / s.step) as usize;
+    // white just outside, picture inside
+    let ends: Vec<(usize, Rgb, Rgb)> = (p * PLACES..((p + 1) * PLACES).min(s.n))
+        .filter_map(|j| {
+            let white = s
+                .mean(j, near - 5.0 * unit, near - 3.0 * unit)
+                .or_else(|| s.mean(j, near - 3.0 * unit, near - 1.2 * unit))?;
+            let inside = s.mean(j, near + inner, near + inner + 2.0 * unit)?;
+            (diff(&white, &inside) >= 0.04).then_some((j, white, inside))
+        })
+        .collect();
+    if ends.len() < PLACES / 3 {
+        return None;
+    }
+    // how far the colour has gone from white (0) to picture (1), typical for the piece
+    let gone: Vec<Option<f32>> = (0..=steps)
+        .map(|k| {
+            let d = from + k as f32 * s.step;
+            let mut v: Vec<f32> = ends
+                .iter()
+                .filter_map(|(j, w, i)| {
+                    let c = s.at(*j, d)?;
+                    let (mut num, mut den) = (0.0, 0.0);
+                    for q in 0..3 {
+                        num += (c[q] - w[q]) * (i[q] - w[q]);
+                        den += (i[q] - w[q]).powi(2);
+                    }
+                    Some(num / den.max(1e-6))
+                })
+                .collect();
+            (v.len() >= ends.len().div_ceil(2)).then(|| median(&mut v))
+        })
+        .collect();
+    let ahead = (1.2 * unit / s.step).ceil() as usize;
+    let mut before = 0.0f32;
+    for k in 0..gone.len() {
+        let Some(g) = gone[k] else { continue };
+        let stays = (1..=ahead)
+            .filter_map(|q| gone.get(k + q).copied().flatten())
+            .all(|v| v >= 0.4);
+        if g >= 0.5 && stays {
+            let f = if k > 0 && g > before {
+                ((0.5 - before) / (g - before)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return Some(from + (k as f32 - 1.0 + f) * s.step);
+        }
+        before = g;
+    }
+    None
+}
+
+/// The half-way place in every piece, for a line that already lies near the edge.
 fn course(s: &Strip, range: (f32, f32), unit: f32, inner: f32) -> Side1 {
     let gap = (range.1 - range.0) / PIECES as f32;
-    let mut out = Side1 {
+    Side1 {
         along: (0..PIECES)
             .map(|p| range.0 + (p as f32 + 0.5) * gap)
             .collect(),
-        course: vec![None; PIECES],
-    };
-    let from = -7.0 * unit;
-    let steps = ((inner - from) / s.step) as usize;
-    for (p, place) in out.course.iter_mut().enumerate() {
-        // white just outside, picture inside
-        let ends: Vec<(usize, Rgb, Rgb)> = (p * PLACES..((p + 1) * PLACES).min(s.n))
-            .filter_map(|j| {
-                let white = s
-                    .mean(j, -5.0 * unit, -3.0 * unit)
-                    .or_else(|| s.mean(j, -3.0 * unit, -1.2 * unit))?;
-                let inside = s.mean(j, inner, inner + 2.0 * unit)?;
-                (diff(&white, &inside) >= 0.04).then_some((j, white, inside))
-            })
-            .collect();
-        if ends.len() < PLACES / 3 {
-            continue;
-        }
-        // how far the colour has gone from white (0) to picture (1), typical for the piece
-        let gone: Vec<Option<f32>> = (0..=steps)
-            .map(|k| {
-                let d = from + k as f32 * s.step;
-                let mut v: Vec<f32> = ends
-                    .iter()
-                    .filter_map(|(j, w, i)| {
-                        let c = s.at(*j, d)?;
-                        let (mut num, mut den) = (0.0, 0.0);
-                        for q in 0..3 {
-                            num += (c[q] - w[q]) * (i[q] - w[q]);
-                            den += (i[q] - w[q]).powi(2);
-                        }
-                        Some(num / den.max(1e-6))
-                    })
-                    .collect();
-                (v.len() >= ends.len().div_ceil(2)).then(|| median(&mut v))
-            })
-            .collect();
-        let ahead = (1.2 * unit / s.step).ceil() as usize;
-        let mut before = 0.0f32;
-        for k in 0..gone.len() {
-            let Some(g) = gone[k] else { continue };
-            let stays = (1..=ahead)
-                .filter_map(|q| gone.get(k + q).copied().flatten())
-                .all(|v| v >= 0.4);
-            if g >= 0.5 && stays {
-                let f = if k > 0 && g > before {
-                    ((0.5 - before) / (g - before)).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                *place = Some(from + (k as f32 - 1.0 + f) * s.step);
-                break;
+        course: (0..PIECES)
+            .map(|p| half_way(s, p, 0.0, unit, inner))
+            .collect(),
+    }
+}
+
+/// Follows the edge from the pieces that are known to their neighbours: where it bends away from
+/// the line, it is out of sight for `course`.
+fn follow(s: &Strip, side: &mut Side1, unit: f32) {
+    for _ in 0..PIECES / 2 {
+        let c = side.course.clone();
+        let mut more = false;
+        for p in 0..PIECES {
+            if c[p].is_some() {
+                continue;
             }
-            before = g;
+            let from = |a: Option<usize>, b: Option<usize>| -> Option<f32> {
+                let last = c.get(a?).copied().flatten()?;
+                let bend = b
+                    .and_then(|b| c.get(b).copied().flatten())
+                    .map_or(0.0, |b| (last - b).clamp(-2.0 * unit, 2.0 * unit));
+                Some(last + bend)
+            };
+            let near =
+                from(p.checked_sub(1), p.checked_sub(2)).or_else(|| from(Some(p + 1), Some(p + 2)));
+            let Some(near) = near else { continue };
+            if let Some(d) = half_way(s, p, near, unit, 6.0 * unit) {
+                if (d - near).abs() <= 2.5 * unit {
+                    side.course[p] = Some(d);
+                    more = true;
+                }
+            }
+        }
+        if !more {
+            break;
         }
     }
-    out
 }
 
 /// Places with a known course as (place, course), for laying them on top of each other. Only the
@@ -516,12 +635,17 @@ fn level(points: &[(f32, f32)], unit: f32) -> Option<(f32, f32, f32)> {
 /// Result for one side.
 #[derive(Clone, Debug)]
 pub struct Placed {
-    /// How the edge runs, relative to the line given in `lines`.
+    /// How the edge runs, relative to the line of the crop.
     pub side: Side1,
     /// From the half-way place to where the edge is over.
     pub width: f32,
     /// Change of colour behind the edge compared with the change at the edge.
     pub goes_on: f32,
+    /// The tilt of this side by itself, from end to end.
+    pub tilt: f32,
+    /// Picture that is given up at the worst place, because the crop is straight and the side is
+    /// not, or is not parallel to it.
+    pub given: f32,
 }
 
 pub struct Exact {
@@ -530,9 +654,8 @@ pub struct Exact {
     pub sides: [Option<Placed>; 4],
 }
 
-/// Share of a side where white is left inside the finished crop. Pieces whose edge was measured
-/// and lies outside the line are fine; the others are looked at. A side without an edge ends at
-/// the border of the scan: there it is the share that looks like the white of a scanner lid.
+/// Share of a side where white is left inside the finished crop. A side without an edge ends at the
+/// border of the scan: there it is the share that looks like the white of a scanner lid.
 pub fn white_left(
     scan: &Scan,
     theta: f32,
@@ -545,41 +668,91 @@ pub fn white_left(
     let side = SIDES[i];
     let range = span(side, lines);
     let out = if edge { 16.0 * unit } else { 0.0 };
+    let deep = if edge { 8.0 * unit } else { 3.0 * unit };
     let step = (unit / 3.6).max(1.0);
-    let s = Strip::take(scan, theta, side, lines[i], range, -out, 3.0 * unit, step);
-    let inside: Vec<Option<Rgb>> = (0..s.n)
-        .map(|j| {
-            if edge {
-                s.mean(j, 0.0, 0.8 * unit)
-            } else {
-                s.mean(j, 0.8 * unit, 2.5 * unit)
-            }
-        })
-        .collect();
-    let course = |j: usize| placed.and_then(|p| p.side.course[j / PLACES].map(|c| c + p.width));
-    let left = (0..s.n)
-        .filter(|&j| {
-            let Some(c) = inside[j] else { return false };
-            let measured = course(j);
-            if measured.is_some_and(|c| c <= unit) || !whitish(&c) {
+    let s = Strip::take(scan, theta, side, lines[i], range, -out, deep, step);
+    if !edge {
+        let inside: Vec<Option<Rgb>> = (0..s.n)
+            .map(|j| s.mean(j, 0.8 * unit, 2.5 * unit))
+            .collect();
+        let white = (0..s.n).filter(|&j| {
+            // picture content is rarely as even as the lid
+            inside[j].is_some_and(|c| {
+                let near = inside[(j + 5).min(s.n - 1)].unwrap_or(c);
+                whitish(&c) && chroma(&c) <= 0.07 && diff(&c, &near) <= 0.02
+            })
+        });
+        return white.count() as f32 / s.n as f32;
+    }
+    let gap = (range.1 - range.0) / PIECES as f32;
+    let over: Vec<Option<f32>> = placed.map_or(vec![None; PIECES], |p| {
+        let mut calm = p.side.calm().into_iter();
+        let known: Vec<(f32, Option<f32>)> = p
+            .side
+            .along
+            .iter()
+            .zip(&p.side.course)
+            .map(|(a, c)| (*a, c.and_then(|_| calm.next()).map(|c| c + p.width)))
+            .collect();
+        (0..PIECES)
+            .map(|k| {
+                let at = range.0 + (k as f32 + 0.5) * gap;
+                known
+                    .iter()
+                    .min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs()))
+                    .and_then(|a| a.1)
+            })
+            .collect()
+    });
+    let white = (0..PIECES)
+        .filter(|&k| {
+            // Where the edge was measured and is over at the line, all is well.
+            if over[k].is_some_and(|d| d <= 0.6 * unit) {
                 return false;
             }
-            if edge {
-                // Compared with the white as far out as there is any, away from the shadow of the
-                // print. Pale picture is nearly as light, but rarely exactly like the lid.
-                let alike = if measured.is_some() { 0.03 } else { 0.015 };
-                (0..12)
-                    .filter_map(|k| s.mean(j, -out + k as f32 * unit, (k + 3) as f32 * unit - out))
-                    .next()
-                    .is_some_and(|white| diff(&c, &white) < alike)
-            } else {
-                // picture content is rarely as even as the lid
-                let near = inside[(j + 5).min(s.n - 1)].unwrap_or(c);
-                chroma(&c) <= 0.07 && diff(&c, &near) <= 0.02
+            // Elsewhere the colours have to tell. Is the outermost part of the crop still on the
+            // way from the white to the picture ...
+            let places = k * PLACES..((k + 1) * PLACES).min(s.n);
+            let mut way: Vec<f32> = places
+                .clone()
+                .filter_map(|j| {
+                    let c = s.mean(j, 0.0, 0.8 * unit)?;
+                    let white = s.mean(j, -6.0 * unit, -4.0 * unit)?;
+                    let picture = s.mean(j, 5.0 * unit, 7.0 * unit)?;
+                    if !whitish(&white) || diff(&white, &picture) < 0.08 {
+                        return None;
+                    }
+                    let (mut num, mut den) = (0.0, 0.0);
+                    for q in 0..3 {
+                        num += (c[q] - white[q]) * (picture[q] - white[q]);
+                        den += (picture[q] - white[q]).powi(2);
+                    }
+                    Some(num / den)
+                })
+                .collect();
+            if way.len() >= PLACES / 2 {
+                // less has to be missing where the measurement says that the edge is not over
+                let there = if over[k].is_some() { 0.9 } else { ARRIVED };
+                return median(&mut way) < there;
             }
+            // ... or does it look like the white further out, away from the shadow of the print?
+            // Pale picture is nearly as light, but rarely exactly like the lid.
+            let alike = places
+                .filter(|&j| {
+                    let lid = (0..12)
+                        .filter_map(|k| {
+                            s.mean(j, k as f32 * unit - out, (k + 3) as f32 * unit - out)
+                        })
+                        .next();
+                    s.mean(j, 0.0, 0.8 * unit)
+                        .zip(lid)
+                        .is_some_and(|(c, w)| whitish(&c) && diff(&c, &w) < 0.015)
+                })
+                .count();
+            alike * 2 > PLACES
         })
         .count();
-    left as f32 / s.n as f32
+    white as f32 / PIECES as f32
 }
 
 /// Typical colours along a side at some depths inside the line, for the report.
@@ -601,136 +774,290 @@ pub fn colours(
         .collect()
 }
 
-/// Measures all sides again that have an edge. `unit` is one pixel of the small copy in pixels of
-/// the scan, `lines` the sides as found in the copy.
-pub fn place(scan: &Scan, theta: f32, lines: Lines, edge: [bool; 4], unit: f32) -> Exact {
-    let step = (unit / 3.6).max(1.0);
-    let size = |side: Side, l: &Lines| {
-        if side.vertical() {
-            l[2] - l[0]
-        } else {
-            l[3] - l[1]
-        }
+/// One side as measured along its own line.
+struct Measured {
+    line: Line,
+    tilt: f32,
+    side: Side1,
+    width: f32,
+    goes_on: f32,
+    /// Places of the edge from corner to corner that the crop has to stay inside of.
+    fence: Vec<(f32, f32)>,
+}
+
+/// Measures one side: how it runs, how wide its edge is and where the crop has to stay.
+fn measure(scan: &Scan, i: usize, lines: &[Line; 4], unit: f32, step: f32) -> Option<Measured> {
+    let (side, line) = (SIDES[i], lines[i]);
+    let (from, to) = ends(i, lines);
+    let range = inner((from, to));
+    let across = {
+        let o = if side.vertical() { 1 } else { 0 };
+        let (a, b) = ends(o, lines);
+        b - a
     };
-    let (mut theta, mut lines) = (theta, lines);
-    let mut courses: [Option<Side1>; 4] = Default::default();
-    for round in 0..3 {
+    let limit = (0.015 * across).clamp(3.0 * unit, 18.0 * unit);
+    let deep = 2.0 * (limit + 3.0 * unit) + 8.0 * unit;
+    let s = Strip::take(
+        scan,
+        line.theta,
+        side,
+        line.at,
+        range,
+        -7.5 * unit,
+        deep,
+        step,
+    );
+    let mut c = course(&s, range, unit, 6.0 * unit);
+    follow(&s, &mut c, unit);
+    let calm = c.calm();
+    if calm.len() < PIECES * 2 / 5 {
+        return None;
+    }
+    let places = aligned(&s, &c, unit)?;
+    let width = width(&s, &places, unit, limit)?;
+    let goes_on = goes_on(&s, &places, width, unit);
+    // nearly all pieces have to be past their edge, and one that is far off does not count
+    let typical = median(&mut calm.clone());
+    let mut sorted = calm.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let k = ((CLEAN * calm.len() as f32).ceil() as usize).clamp(1, calm.len()) - 1;
+    // ... unless the edge leads there step by step
+    let mut most = typical + limit.min(4.0 * unit);
+    while let Some(d) = (0..calm.len())
+        .filter(|&i| calm[i] > most)
+        .filter(|&i| {
+            let near = |j: Option<&f32>| j.is_some_and(|c| *c <= most && calm[i] - c <= 2.0 * unit);
+            near(i.checked_sub(1).and_then(|j| calm.get(j))) || near(calm.get(i + 1))
+        })
+        .map(|i| calm[i])
+        .reduce(f32::min)
+    {
+        most = d;
+    }
+    let most = most.min(sorted[k]);
+    let along: Vec<f32> = c.known().iter().map(|p| p.0).collect();
+    let known: Vec<(f32, f32)> = along
+        .iter()
+        .zip(&calm)
+        .map(|(a, d)| (*a, d.min(most)))
+        .collect();
+    // the tilt of the side as a whole, bends included
+    let all = calm.len() as f32;
+    let (ma, md) = (
+        along.iter().sum::<f32>() / all,
+        calm.iter().sum::<f32>() / all,
+    );
+    let sad: f32 = along
+        .iter()
+        .zip(&calm)
+        .map(|(a, d)| (a - ma) * (d - md))
+        .sum();
+    let saa: f32 = along.iter().map(|a| (a - ma).powi(2)).sum();
+    let tilt = line.theta + turn(i, sad / saa.max(1.0));
+    // From corner to corner. Where the edge gets deeper towards a corner it goes on like that
+    // beyond the last piece.
+    let beyond = |last: (f32, f32), before: (f32, f32), along: f32| {
+        let trend = (last.1 - before.1) / (last.0 - before.0) * (along - last.0);
+        last.1 + trend.clamp(0.0, 1.5 * unit)
+    };
+    let n = known.len();
+    let mut fence = vec![line.place(side, from, beyond(known[0], known[2], from) + width)];
+    fence.extend(known.iter().map(|(a, d)| line.place(side, *a, d + width)));
+    fence.push(line.place(side, to, beyond(known[n - 1], known[n - 3], to) + width));
+    Some(Measured {
+        line,
+        tilt,
+        side: c,
+        width,
+        goes_on,
+        fence,
+    })
+}
+
+/// Depth coordinate that grows inwards, for a side of a crop turned by `theta`.
+fn inwards(i: usize, across: f32) -> f32 {
+    if i < 2 {
+        across
+    } else {
+        -across
+    }
+}
+
+/// How far in the line of a crop has to lie so that no point of the fence is inside it, and the
+/// area of the picture that is given up for it. The side of the crop runs from `lo` to `hi`.
+fn behind(i: usize, fence: &[(f32, f32)], theta: f32, lo: f32, hi: f32) -> (f32, f32) {
+    let p: Vec<(f32, f32)> = fence
+        .iter()
+        .map(|p| seen(SIDES[i], theta, *p))
+        .map(|(a, q)| (a, inwards(i, q)))
+        .collect();
+    let mut parts: Vec<(f32, f32, f32)> = Vec::with_capacity(p.len());
+    for w in p.windows(2) {
+        let ((a0, q0), (a1, q1)) = (w[0], w[1]);
+        let (x0, x1) = (a0.max(lo), a1.min(hi));
+        if x1 <= x0 {
+            continue;
+        }
+        let at = |x: f32| q0 + (q1 - q0) * (x - a0) / (a1 - a0).max(1e-3);
+        parts.push((x1 - x0, at(x0), at(x1)));
+    }
+    if parts.is_empty() {
+        let q = p.iter().fold(f32::MIN, |m, p| m.max(p.1));
+        return (q, 0.0);
+    }
+    let line = parts.iter().fold(f32::MIN, |m, p| m.max(p.1).max(p.2));
+    let area = parts
+        .iter()
+        .map(|(n, a, b)| n * (line - (a + b) / 2.0))
+        .sum();
+    (line, area)
+}
+
+/// The largest crop with the tilt `theta` that stays inside all fences, and the area given up.
+/// Sides without a fence stay where they are.
+fn inside(theta: f32, fences: &[Option<&[(f32, f32)]>; 4], rest: &Lines) -> (Lines, f32) {
+    let mut lines = *rest;
+    let mut area = 0.0;
+    for round in 0..4 {
+        let old = lines;
+        area = 0.0;
+        for i in 0..4 {
+            let Some(fence) = fences[i] else { continue };
+            let (lo, hi) = if round == 0 {
+                (f32::MIN, f32::MAX)
+            } else if SIDES[i].vertical() {
+                (old[1], old[3])
+            } else {
+                (old[0], old[2])
+            };
+            let (q, a) = behind(i, fence, theta, lo, hi);
+            lines[i] = inwards(i, q);
+            area += a;
+        }
+    }
+    (lines, area)
+}
+
+/// Measures all sides again that have an edge. `unit` is one pixel of the small copy in pixels of
+/// the scan, `lines` the sides as found in the copy, `theta` the tilt they have in common.
+pub fn place(scan: &Scan, theta: f32, lines: [Line; 4], edge: [bool; 4], unit: f32) -> Exact {
+    let step = (unit / 3.6).max(1.0);
+    let mut own = lines;
+    let mut weight = [0.0f32; 4];
+    // 1. Every side by itself: follow its edge until the line lies along it.
+    for round in 0..5 {
+        let before = own;
+        let mut moved = 0.0f32;
         for (i, side) in SIDES.iter().enumerate() {
             if !edge[i] {
                 continue;
             }
-            let range = span(*side, &lines);
+            let range = inner(ends(i, &before));
+            let l = before[i];
             let s = Strip::take(
                 scan,
-                theta,
+                l.theta,
                 *side,
-                lines[i],
+                l.at,
                 range,
                 -7.5 * unit,
                 11.0 * unit,
                 step,
             );
-            courses[i] = Some(course(
-                &s,
-                range,
-                unit,
-                if round == 0 { 8.0 } else { 6.0 } * unit,
-            ));
+            let c = course(&s, range, unit, if round == 0 { 8.0 } else { 6.0 } * unit);
+            let Some((base, slope, w)) = level(&c.known(), unit) else {
+                continue;
+            };
+            weight[i] = w;
+            let mid = (range.0 + range.1) / 2.0;
+            let depth = (base + slope * mid).clamp(-6.0 * unit, 6.0 * unit);
+            let more = turn(i, slope).clamp(-0.02, 0.02);
+            own[i] = l.turned(*side, mid, depth, more);
+            moved = moved.max(depth.abs()).max(more.abs() * (range.1 - range.0));
         }
-        // slope of every side -> tilt that is left
-        let fits: [Option<(f32, f32, f32)>; 4] =
-            std::array::from_fn(|i| courses[i].as_ref().and_then(|c| level(&c.known(), unit)));
-        let turn = |i: usize, slope: f32| if i == 0 || i == 3 { -slope } else { slope };
-        let mut all: Vec<f32> = (0..4)
-            .filter_map(|i| fits[i].map(|f| turn(i, f.1)))
-            .collect();
-        let middle = median(&mut all);
-        let (mut num, mut den) = (0.0, 0.0);
-        for (i, f) in fits.iter().enumerate() {
-            if let Some((_, slope, weight)) = f {
-                if (turn(i, *slope) - middle).abs() < 0.004 {
-                    num += turn(i, *slope) * weight;
-                    den += weight;
-                }
+        if moved < 0.5 {
+            break;
+        }
+    }
+    // 2. The tilt they have in common, for sides that could not be followed.
+    let mut sum = (0.0, 0.0);
+    for i in 0..4 {
+        sum.0 += own[i].theta * weight[i];
+        sum.1 += weight[i];
+    }
+    let common = if sum.1 > 0.0 { sum.0 / sum.1 } else { theta };
+    for (i, side) in SIDES.iter().enumerate() {
+        if weight[i] == 0.0 {
+            let (a, b) = ends(i, &own);
+            own[i] = own[i].turned(*side, (a + b) / 2.0, 0.0, common - own[i].theta);
+        }
+    }
+    // 3. Where the crop has to stay.
+    let measured: [Option<Measured>; 4] = std::array::from_fn(|i| {
+        edge[i]
+            .then(|| measure(scan, i, &own, unit, step))
+            .flatten()
+    });
+    let fences: [Option<&[(f32, f32)]>; 4] =
+        std::array::from_fn(|i| measured[i].as_ref().map(|m| m.fence.as_slice()));
+    let at = |theta: f32| -> Lines {
+        std::array::from_fn(|i| {
+            let (a, b) = ends(i, &own);
+            own[i]
+                .turned(SIDES[i], (a + b) / 2.0, 0.0, theta - own[i].theta)
+                .at
+        })
+    };
+    // 4. The tilt that costs the least of the picture. If several cost the same: the middle one.
+    let tilts: Vec<f32> = measured.iter().flatten().map(|m| m.line.theta).collect();
+    let mut theta = common;
+    if !tilts.is_empty() {
+        let first = tilts.iter().fold(f32::MAX, |a, b| a.min(*b));
+        let last = tilts.iter().fold(f32::MIN, |a, b| a.max(*b));
+        let grid = 0.01f32.to_radians();
+        let n = ((last - first) / grid).ceil().min(2000.0) as usize;
+        let rest = at(common);
+        let size = (rest[2] - rest[0]) * (rest[3] - rest[1]);
+        let mut best = f32::MAX;
+        for k in 0..=n {
+            let t = (first + k as f32 * grid).min(last);
+            let cost = inside(t, &fences, &at(t)).1 / size + 0.12 * (t - common).abs();
+            if cost < best {
+                best = cost;
+                theta = t;
             }
         }
-        let mut more = if den > 0.0 && round < 2 {
-            (num / den).atan().clamp(-0.02, 0.02)
-        } else {
-            0.0
-        };
-        if (theta + more).abs() < LEVEL.to_radians() {
-            more = -theta;
-        }
-        if more == 0.0 {
-            break;
-        }
-        // the lines turn about the middle of their side
-        let (s, c) = more.sin_cos();
-        let old = lines;
-        for (i, side) in SIDES.iter().enumerate() {
-            let (a, b) = span(*side, &old);
-            let mid = (a + b) / 2.0;
-            let depth = match fits[i] {
-                Some((base, slope, _)) => (base + slope * mid).clamp(-6.0 * unit, 6.0 * unit),
-                None => 0.0,
-            };
-            let (u, v) = point(*side, old[i], mid, depth);
-            lines[i] = if side.vertical() {
-                c * u + s * v
-            } else {
-                -s * u + c * v
-            };
-        }
-        theta += more;
-        if more.abs() < 2e-5 {
-            break;
-        }
     }
+    if theta.abs() < LEVEL.to_radians() {
+        theta = 0.0;
+    }
+    let (lines, _) = inside(theta, &fences, &at(theta));
 
-    let mut sides: [Option<Placed>; 4] = Default::default();
-    for (i, side) in SIDES.iter().enumerate() {
-        let Some(c) = courses[i].take() else {
-            continue;
+    // 5. The courses as seen from the finished crop.
+    let sides = std::array::from_fn(|i| {
+        let m = measured[i].as_ref()?;
+        let see = |p: (f32, f32)| {
+            let (a, q) = seen(SIDES[i], theta, p);
+            (a, inwards(i, q) - inwards(i, lines[i]))
         };
-        let known = c.known().len();
-        if known < PIECES * 2 / 5 {
-            continue;
+        let mut side = Side1 {
+            along: Vec::new(),
+            course: Vec::new(),
+        };
+        for (a, c) in m.side.along.iter().zip(&m.side.course) {
+            let (along, depth) = see(m.line.place(SIDES[i], *a, c.unwrap_or(0.0)));
+            side.along.push(along);
+            side.course.push(c.map(|_| depth));
         }
-        let limit = (0.015 * size(*side, &lines)).clamp(3.0 * unit, 18.0 * unit);
-        let range = span(*side, &lines);
-        let deep = 2.0 * (limit + 3.0 * unit) + 8.0 * unit;
-        let s = Strip::take(scan, theta, *side, lines[i], range, -7.5 * unit, deep, step);
-        let c = course(&s, range, unit, 6.0 * unit);
-        let mut calm = c.calm();
-        if calm.len() < PIECES * 2 / 5 {
-            continue;
-        }
-        let Some(places) = aligned(&s, &c, unit) else {
-            continue;
-        };
-        let Some(width) = width(&s, &places, unit, limit) else {
-            continue;
-        };
-        let goes_on = goes_on(&s, &places, width, unit);
-        let typical = median(&mut calm.clone());
-        calm.sort_by(|a, b| a.total_cmp(b));
-        let k = ((CLEAN * calm.len() as f32).ceil() as usize).clamp(1, calm.len()) - 1;
-        let place = calm[k].min(typical + limit.min(4.0 * unit)) + width;
-        lines[i] = match side {
-            Side::Left | Side::Top => lines[i] + place,
-            Side::Right | Side::Bottom => lines[i] - place,
-        };
-        let side = Side1 {
-            along: c.along,
-            course: c.course.iter().map(|e| e.map(|e| e - place)).collect(),
-        };
-        sides[i] = Some(Placed {
+        let given = m.fence.iter().map(|p| -see(*p).1).fold(0.0f32, f32::max);
+        Some(Placed {
             side,
-            width,
-            goes_on,
-        });
-    }
+            width: m.width,
+            goes_on: m.goes_on,
+            tilt: m.tilt,
+            given,
+        })
+    });
     Exact {
         theta,
         lines,
