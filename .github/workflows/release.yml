@@ -37,21 +37,15 @@ jobs:
       - run: luacheck AutoCrop.lrplugin
 
   engine-mac:
-    # Builds both architectures. macos-latest (ARM) often waited for a free machine and was cancelled.
-    runs-on: macos-15-intel
+    # Built on Linux: GitHub often had no free Mac, and then the whole build failed.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - run: |
-          cd engine
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
-          lipo -create -output ../autocrop-mac \
-            target/aarch64-apple-darwin/release/autocrop \
-            target/x86_64-apple-darwin/release/autocrop
-          codesign -s - --force ../autocrop-mac
+      - run: sudo apt-get update && sudo apt-get install -y llvm
+      - run: scripts/build_mac_on_linux.sh autocrop-mac
       - uses: actions/upload-artifact@v7
         with:
           name: engine-mac

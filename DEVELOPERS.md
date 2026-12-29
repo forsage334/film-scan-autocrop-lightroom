@@ -25,7 +25,9 @@ engine/                Rust crate: detection library + command line
   src/edges.rs         exact edges of a print, measured in the full-size scan
   src/main.rs          command line: manifest in, JSON results out, several images at once
   tests/               synthetic tests: synthetic.rs (film), print.rs (prints)
-scripts/build.sh       builds the macOS engine, fills bin/, zips the plug-in
+scripts/build.sh       builds the macOS engine on a Mac, fills bin/, zips the plug-in
+scripts/build_mac_on_linux.sh   builds the macOS engine on Linux; this is what the releases use
+scripts/check_mac.py   checks a macOS engine without a Mac (both processors, minimum macOS, signature)
 scripts/install-shortcut.sh   macOS helper to bind a key to the menu command
 Makefile               shortcuts: make test | build | regress | version | release
 scripts/version.py, release_check.py   version from Info.lua; pre-release checks
@@ -385,9 +387,12 @@ Before a public release (beta or 1.0):
    `AutoCrop.lrplugin.zip` and `SHA256SUMS.txt` to the GitHub release. Without `make`, for example on
    Windows: `git tag -a v0.3.0.19 -m "AutoCrop 0.3.0.19"` and `git push origin v0.3.0.19`.
    The same workflow runs for a push to `main` and can be started by hand on the *Actions* tab; the
-   finished zip is then under *Artifacts* on the page of the run. If the macOS job ends with *The job
-   was not acquired by Runner*, GitHub had no machine free: choose *Re-run failed jobs*. That is why the
-   job uses an Intel machine; it builds both halves of the universal engine.
+   finished zip is then under *Artifacts* on the page of the run. No job needs a Mac: GitHub often had
+   none free and then the build failed, so `scripts/build_mac_on_linux.sh` makes both halves of the
+   macOS engine with Rust's own linker, and `scripts/check_mac.py` checks them. To see whether the result
+   can take the place of a build from a Mac, the engine of 0.3.0.18 was built both ways with the same
+   Rust version: the minimum macOS, the system functions it uses and the list of pointers macOS fills in
+   when it loads the program match.
 3. The macOS binary is ad-hoc signed only. Without an Apple Developer ID and notarisation, users
    who download the zip may hit Gatekeeper; the plug-in tries to remove the quarantine flag on
    first run and the README documents the manual command.
@@ -437,7 +442,7 @@ for the unsigned exe. When it is confirmed, update the notes in the README (*Bet
 ## Known gaps / ideas
 
 - In Lightroom itself only prints have been tried, on Windows (see above). Nothing in this fork has been
-  tried on macOS yet.
+  tried on macOS yet, and from 0.3.0.19 on the macOS engine is not even built on a Mac (see *Release*).
 - The print detector was tuned on simulated scans and confirmed on one batch of 57 real ones, with
   0.3.0.18. The changes for uneven sides in 0.3.0.19 have not been confirmed on real scans yet
   ([#3](../../issues/3)). It handles one picture per scan, and only white or light grey around it.

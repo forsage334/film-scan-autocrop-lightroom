@@ -22,6 +22,8 @@ rebuilt from a screenshot of the sample, not yet with the scan itself.
 - The check of the finished crop also notices white that is darker in the shadow of the print.
 - Prints with parallel sides are cropped as before. Their tilt can change by a few hundredths of a degree.
 - Engine: `--report` shows the tilt of every side and how many pixels of the picture are given up there.
+- Releases: the macOS engine is now built on Linux, because GitHub often had no Mac free. It asks for the
+  same macOS versions as before, but it has not been started on a Mac yet.
 
 ## 0.3.0.18
 
